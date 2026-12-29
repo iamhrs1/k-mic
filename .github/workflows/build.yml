@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      machine:
+        description: Mac to build on
+        type: choice
+        default: macos-26-intel
+        options: [macos-26-intel, macos-26, xcode-27]
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: macos-latest
+    runs-on: macos-26-intel    # the Macs with Apple chips are often busy for a long time
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +42,7 @@ jobs:
           exit $result
 
   build:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.machine || 'macos-26-intel' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
