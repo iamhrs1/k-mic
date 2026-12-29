@@ -14,6 +14,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checks:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the packets and the sound buffer
+        run: |
+          mkdir -p build
+          check() {
+            clang -O2 -Wall -Werror -c PhoneMic/Ring.c -o build/Ring.o &&
+            swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift Checks/main.swift build/Ring.o -o build/checks &&
+            build/checks Checks/example.txt
+          }
+          check 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
+          [ $result = 0 ] || echo "::error::$(grep -E 'error|FAIL|Fatal' build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
+          echo "::notice::$(tail -1 build/log.txt)"
+          exit $result
+
   build:
     runs-on: xcode-27
     timeout-minutes: 20
@@ -22,24 +43,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Versions
-        run: |
-          xcodebuild -version
-          swift --version
-
-      - name: Check the packets and the sound buffer
-        run: |
-          mkdir -p build
-          clang -O2 -Wall -Werror -c PhoneMic/Ring.c -o build/Ring.o
-          swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift Checks/main.swift build/Ring.o -o build/checks
-          build/checks Checks/example.txt
-
       - name: Build the app
         run: |
-          set -o pipefail
+          xcodebuild -version
+          mkdir -p build
           xcodebuild -project PhoneMic.xcodeproj -target PhoneMic -configuration Release -sdk iphoneos \
             SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
+          # The log needs a sign-in, these notes do not.
+          note() { grep -E "$1" build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}'; }
+          [ $result = 0 ] || echo "::error::$(note 'error:|undefined|Undefined|ld: ')"
+          warnings=$(note 'warning:'); [ -z "$warnings" ] || echo "::warning::$warnings"
+          exit $result
 
       - name: Pack the unsigned IPA
         run: |
