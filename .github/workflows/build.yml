@@ -1,0 +1,63 @@
+# Builds the app without a signature. It has to be signed before an iPhone accepts it; that never happens here.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Check the packets and the sound buffer
+        run: |
+          mkdir -p build
+          clang -O2 -Wall -Werror -c PhoneMic/Ring.c -o build/Ring.o
+          swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift Checks/main.swift build/Ring.o -o build/checks
+          build/checks Checks/example.txt
+
+      - name: Build the app
+        run: |
+          set -o pipefail
+          xcodebuild -project PhoneMic.xcodeproj -target PhoneMic -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Pack the unsigned IPA
+        run: |
+          app=build/xcode/Release-iphoneos/PhoneMic.app
+          test -f "$app/PhoneMic"
+          lipo -archs "$app/PhoneMic" | grep -qw arm64
+          plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q audio
+          for text in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription CFBundleIdentifier; do
+            plutil -extract "$text" raw "$app/Info.plist"
+          done
+          mkdir -p build/ipa/Payload
+          cp -R "$app" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../PhoneMic-unsigned.ipa Payload)
+          ls -l build/PhoneMic-unsigned.ipa
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/PhoneMic-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

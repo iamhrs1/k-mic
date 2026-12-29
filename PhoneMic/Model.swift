@@ -1,0 +1,215 @@
+import AVFoundation
+import SwiftUI
+
+/// Sends what the microphone hears, on a thread of its own so nothing on the screen can delay it.
+final class Sender {
+    private let microphone: Microphone, link: Link
+    private let lock = NSLock()
+    private var running = 0, state: UInt8 = 0, battery: UInt8 = 255
+
+    init(_ microphone: Microphone, _ link: Link) { self.microphone = microphone; self.link = link }
+
+    private func locked<T>(_ work: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return work()
+    }
+
+    var about: (state: UInt8, battery: UInt8) { locked { (state, battery) } }
+    func set(state new: UInt8) { locked { state = new } }
+    func set(battery new: UInt8) { locked { battery = new } }
+
+    func start() {
+        let turn: Int = locked { running += 1; return running }
+        let thread = Thread { [weak self] in self?.run(turn) }
+        thread.name = "Sender"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+
+    func stop() { locked { running += 1 } }
+
+    private func run(_ turn: Int) {
+        let samples = UnsafeMutableBufferPointer<Int16>.allocate(capacity: 480)     // 10 ms
+        defer { samples.deallocate() }
+        var position: UInt64 = 0, silent = 0
+        while locked({ running == turn }) {
+            while let piece = microphone.read(samples) {
+                let now = about
+                link.send(position: piece.position, age: piece.age, state: now.state, battery: now.battery, samples: UnsafeBufferPointer(samples))
+                position = piece.position + UInt64(samples.count)
+                silent = 0
+            }
+            if microphone.wait(milliseconds: 200) { continue }
+            // Nothing to hear: tell the PC that this iPhone is still here.
+            silent += 1
+            let now = about
+            link.send(position: position, age: 0, state: now.state, battery: now.battery, samples: UnsafeBufferPointer(start: nil, count: 0))
+            if silent % 15 == 0 { microphone.revive() }
+        }
+    }
+}
+
+@MainActor
+final class Model: ObservableObject {
+    @Published private(set) var pairing = Store.load()
+    @Published private(set) var running = false
+    @Published private(set) var microphoneState = Microphone.State.off
+    @Published private(set) var linkState = Link.State.off
+    @Published private(set) var pairingNow = false
+    @Published private(set) var details = ""
+    @Published var message: String?
+    @Published var micMode = UserDefaults.standard.object(forKey: "micMode") as? Bool ?? true {
+        didSet {
+            guard micMode != oldValue else { return }
+            UserDefaults.standard.set(micMode, forKey: "micMode")
+            tellState()
+            if running { microphone.start(voice: micMode) }
+        }
+    }
+
+    private let microphone = Microphone()
+    private let link = Link()
+    private let sender: Sender
+    private var attempt: PairingAttempt?
+    private var timer: Timer?
+
+    init() {
+        sender = Sender(microphone, link)
+        let sender = self.sender
+        link.report = { sender.about }
+        microphone.changed = { [weak self] new in Task { @MainActor [weak self] in self?.microphoneState = new; self?.tellState() } }
+        link.changed = { [weak self] new in Task { @MainActor [weak self] in self?.linkState = new } }
+        link.moved = { [weak self] new in Task { @MainActor [weak self] in self?.pairing = new; Store.save(new) } }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    // MARK: Start and Stop
+
+    func start() {
+        guard let pairing, !running else { return }
+        running = true
+        Task {
+            guard await AVAudioApplication.requestRecordPermission() else {
+                running = false
+                message = "PhoneMic needs access to the microphone. Allow it in Settings > Privacy & Security > Microphone."
+                return
+            }
+            guard running else { return }       // stopped while iOS was asking
+            tellState()
+            look()
+            microphone.start(voice: micMode)
+            sender.start()
+            link.start(pairing)
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor [weak self] in self?.look() } }
+            timer.tolerance = 0.3
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+    }
+
+    func stop() {
+        guard running else { return }
+        running = false
+        timer?.invalidate()
+        timer = nil
+        sender.stop()
+        let link = self.link, battery = sender.about.battery
+        link.stop {
+            // Three times, as a packet can get lost.
+            for _ in 0..<3 { link.send(position: 0, age: 0, state: Wire.stopped, battery: battery, samples: UnsafeBufferPointer(start: nil, count: 0)) }
+        }
+        microphone.stop()
+        details = ""
+    }
+
+    private func tellState() { sender.set(state: (micMode ? Wire.micModeOn : 0) | (microphoneState == .interrupted ? Wire.interrupted : 0)) }
+
+    /// Once a second: the battery for the PC, and the figures while someone is looking.
+    private func look() {
+        let level = UIDevice.current.batteryLevel
+        sender.set(battery: level < 0 ? 255 : UInt8(min(100, max(0, (level * 100).rounded()))))
+        guard UIApplication.shared.applicationState == .active, running else { return }
+        let audio = AVAudioSession.sharedInstance(), counts = link.counts
+        let mode = switch AVCaptureDevice.activeMicrophoneMode {
+            case .standard: "Standard"
+            case .wideSpectrum: "Wide Spectrum"
+            case .voiceIsolation: "Voice Isolation"
+            @unknown default: "Other"
+        }
+        let new = [
+            "Microphone: \(audio.currentRoute.inputs.first?.portName ?? "none")",
+            "Mic Mode: \(micMode ? mode : "off")",
+            String(format: "Blocks of %.1f ms, hardware %.1f ms", microphone.blockMilliseconds, audio.inputLatency * 1000),
+            "Packets sent \(counts.sent), arrived \(counts.received)"
+        ].joined(separator: "\n")
+        if new != details { details = new }
+    }
+
+    // MARK: Pairing
+
+    func scanned(_ code: String) {
+        guard let invitation = Wire.Invitation(code: code) else {
+            message = "This is not a PhoneMic code. Scan the code shown in PhoneMic on the PC."
+            return
+        }
+        stop()
+        pairingNow = true
+        attempt = PairingAttempt(invitation, phoneName: UIDevice.current.name) { [weak self] result in
+            Task { @MainActor [weak self] in self?.finished(result) }
+        }
+    }
+
+    private func finished(_ result: Result<Wire.Pairing, PairingAttempt.Failure>) {
+        pairingNow = false
+        attempt = nil
+        switch result {
+        case .success(let new):
+            pairing = new
+            Store.save(new)
+            start()
+        case .failure(.noAnswer): message = "The PC did not answer. Make sure both devices are on the same Wi-Fi and the PC still shows the code."
+        case .failure(.notAllowed): message = Self.networkMessage
+        case .failure(.refused(.otherVersion)): message = Self.versionMessage
+        case .failure(.refused): message = "This code has expired or was already used. Scan the new code on the PC."
+        }
+    }
+
+    static let networkMessage = "PhoneMic needs access to the local network. Allow it in Settings > Privacy & Security > Local Network."
+    static let versionMessage = "The app and the PC program have different versions. Install the matching versions."
+
+    // MARK: For the screen
+
+    var title: String {
+        if pairingNow { return "Pairing…" }
+        guard running else { return pairing == nil ? "Not Paired" : "Ready" }
+        switch microphoneState {
+        case .interrupted: return "Microphone Interrupted"
+        case .failed: return "Microphone Unavailable"
+        default: break
+        }
+        switch linkState {
+        case .active: return "Microphone Active"
+        case .refused, .notAllowed: return "Not Connected"
+        default: return "Connecting…"
+        }
+    }
+
+    var subtitle: String {
+        if pairingNow { return "Contacting the PC." }
+        guard let pairing else { return "Scan the code shown in PhoneMic on the PC." }
+        guard running else { return "Paired with \(pairing.pcName)." }
+        switch microphoneState {
+        case .interrupted: return "iOS is using the microphone, for example for a call or Siri. PhoneMic continues afterwards."
+        case .failed(let why): return why + " Trying again."
+        default: break
+        }
+        switch linkState {
+        case .active: return "Connected to \(pairing.pcName)."
+        case .notAllowed: return Self.networkMessage
+        case .refused(.otherVersion): return Self.versionMessage
+        case .refused: return "\(pairing.pcName) does not recognize this iPhone. Scan a new code on the PC."
+        default: return "Looking for \(pairing.pcName). PhoneMic must be open on the PC."
+        }
+    }
+}

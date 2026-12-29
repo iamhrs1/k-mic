@@ -1,0 +1,14 @@
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Nothing for signing belongs here
+*.ipa
+*.p12
+*.pfx
+*.cer
+*.key
+*.pem
+*.mobileprovision

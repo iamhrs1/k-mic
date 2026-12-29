@@ -1,0 +1,260 @@
+import Foundation
+import Network
+
+/// The way to the PC. Finds it, starts a session, sends sound, and starts over whenever the PC stops answering.
+final class Link {
+    enum State: Equatable { case off, searching, active, refused(Wire.Refusal), notAllowed }
+
+    /// Called on any thread.
+    var changed: ((State) -> Void)?
+    /// The PC answered on another port than last time.
+    var moved: ((Wire.Pairing) -> Void)?
+    /// What to report about this iPhone when starting.
+    var report: () -> (state: UInt8, battery: UInt8) = { (0, 255) }
+
+    private let queue = DispatchQueue(label: "network", qos: .userInteractive)      // everything below belongs to it, except "shared"
+    private var pairing: Wire.Pairing?
+    private var connection: NWConnection?
+    private var port: UInt16 = 0
+    private var timer: DispatchSourceTimer?
+    private var random = Data(), nextHello = 0.0, tries = 0
+    private var lastReceipt = 0.0
+    private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
+
+    /// What the sending thread needs, behind a lock.
+    private let lock = NSLock()
+    private var session: Wire.Session?
+    private var ready: NWConnection?
+    private var pcTime: UInt32 = 0, pcTimeAt = 0.0
+    private var soundSent: UInt64 = 0, soundReceived: UInt32 = 0
+
+    private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
+    static func parameters() -> NWParameters {
+        let parameters = NWParameters.udp
+        parameters.serviceClass = .interactiveVoice         // goes first in the Wi-Fi
+        parameters.prohibitedInterfaceTypes = [.cellular]
+        return parameters
+    }
+
+    func start(_ pairing: Wire.Pairing) {
+        queue.async {
+            self.close()
+            self.pairing = pairing
+            self.tries = 0
+            self.state = .searching
+            self.look()
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now(), repeating: 0.25, leeway: .milliseconds(50))
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    /// `last` runs while the connection still works, to say goodbye.
+    func stop(last: @escaping () -> Void) {
+        queue.async {
+            guard self.timer != nil else { return }
+            last()
+            self.timer?.cancel()
+            self.timer = nil
+            self.state = .off
+            // The goodbye needs a moment to leave the iPhone.
+            let old = self.connection
+            self.connection = nil
+            self.locked { self.session = nil; self.ready = nil }
+            self.queue.asyncAfter(deadline: .now() + 0.3) { old?.cancel() }
+        }
+    }
+
+    private func locked<T>(_ work: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return work()
+    }
+
+    private func close() {
+        timer?.cancel()
+        timer = nil
+        connection?.cancel()
+        connection = nil
+        locked { session = nil; ready = nil }
+    }
+
+    /// Begins to look for the PC with a new request.
+    private func look() {
+        random = Wire.random(16)
+        nextHello = 0
+        connection?.cancel()
+        connection = nil
+        locked { session = nil; ready = nil; pcTime = 0 }
+    }
+
+    private func tick() {
+        guard let pairing else { return }
+        let now = Self.now()
+        if locked({ session != nil }) {
+            if now - lastReceipt < 2 { return }
+            state = .searching              // the PC went quiet
+            tries = 0
+            look()
+        }
+        guard now >= nextHello else { return }
+        // Usually the PC is where it was. After three tries, look at its other ports in between.
+        if connection == nil || tries % 3 == 0 {
+            let others = Wire.ports.filter { $0 != pairing.port }
+            let turn = tries / 3
+            open(pairing.host, turn % 2 == 0 ? pairing.port : others[turn / 2 % others.count])
+        }
+        tries += 1
+        nextHello = now + (tries < 10 ? 0.5 : 2)
+        let about = report()
+        connection?.send(content: Wire.hello(pairing, random: random, nonce: Wire.random(12), state: about.state, battery: about.battery), completion: .idempotent)
+    }
+
+    private func open(_ host: String, _ port: UInt16) {
+        connection?.cancel()
+        self.port = port
+        let new = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: Self.parameters())
+        connection = new
+        new.stateUpdateHandler = { [weak self, weak new] now in
+            guard let self, let new, new === self.connection else { return }
+            switch now {
+            case .ready:
+                if self.state == .notAllowed { self.state = .searching }
+                self.locked { self.ready = new }
+            case .waiting, .failed:
+                self.locked { self.ready = nil }
+                if new.currentPath?.unsatisfiedReason == .localNetworkDenied { self.state = .notAllowed }
+            default:
+                self.locked { self.ready = nil }
+            }
+        }
+        receive(new)
+        new.start(queue: queue)
+    }
+
+    private func receive(_ from: NWConnection) {
+        from.receiveMessage { [weak self, weak from] packet, _, _, error in
+            guard let self, let from, from === self.connection else { return }
+            if let packet { self.take(Data(packet)) }
+            if error == nil { self.receive(from) }
+        }
+    }
+
+    private func take(_ packet: Data) {
+        guard var pairing else { return }
+        switch Wire.kind(of: packet) {
+        case .welcome:
+            guard locked({ session == nil }), let new = Wire.session(from: packet, pairing, random: random) else { return }
+            lastReceipt = Self.now()
+            locked { session = new; soundSent = 0; soundReceived = 0 }
+            if port != pairing.port {
+                pairing.port = port
+                self.pairing = pairing
+                moved?(pairing)
+            }
+        case .received:
+            let now = Self.now()
+            let genuine: Bool = locked {
+                guard let receipt = session?.receipt(packet) else { return false }
+                pcTime = receipt.pcTime
+                pcTimeAt = now
+                soundReceived = receipt.count
+                return true
+            }
+            guard genuine else { return }
+            lastReceipt = now
+            tries = 0
+            state = .active
+        case .refused:
+            // Anyone could send this, so it is only shown. The search goes on.
+            if state != .active, let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { state = .refused(why) }
+        default: break
+        }
+    }
+
+    // MARK: For the sending thread
+
+    /// Sends sound, or with no samples only the state. While there is no connection it is dropped: late sound is no use.
+    func send(position: UInt64, age: UInt32, state: UInt8, battery: UInt8, samples: UnsafeBufferPointer<Int16>) {
+        let ready: (packet: Data, way: NWConnection)? = locked {
+            guard let session, let way = self.ready else { return nil }
+            let since = pcTime == 0 ? 0 : UInt32(clamping: Int64((Self.now() - pcTimeAt) * 1e6))
+            if !samples.isEmpty { soundSent += 1 }
+            return (session.sound(position: position, age: age, pcTime: pcTime, sincePcTime: since, state: state, battery: battery, samples: samples), way)
+        }
+        ready?.way.send(content: ready?.packet, completion: .idempotent)
+    }
+
+    /// Packets with sound since the start of the session, sent and arrived.
+    var counts: (sent: UInt64, received: UInt32) { locked { (soundSent, soundReceived) } }
+}
+
+/// Pairs with a PC, once. Ends with the PC knowing this iPhone for good.
+final class PairingAttempt {
+    enum Failure: Error { case noAnswer, notAllowed, refused(Wire.Refusal) }
+
+    private let queue = DispatchQueue(label: "pairing")
+    private let invitation: Wire.Invitation, phoneName: String
+    private let connection: NWConnection
+    private let random = Wire.random(16), helloRandom = Wire.random(16)
+    private var pairing: Wire.Pairing?
+    private var done: ((Result<Wire.Pairing, Failure>) -> Void)?
+    private var tries = 0
+
+    init(_ invitation: Wire.Invitation, phoneName: String, done: @escaping (Result<Wire.Pairing, Failure>) -> Void) {
+        self.invitation = invitation
+        self.phoneName = phoneName
+        self.done = done
+        connection = NWConnection(host: NWEndpoint.Host(invitation.host), port: NWEndpoint.Port(rawValue: invitation.port) ?? 8470, using: Link.parameters())
+        connection.start(queue: queue)
+        receive()
+        queue.async { self.ask() }
+    }
+
+    private func finish(_ result: Result<Wire.Pairing, Failure>) {
+        guard let done else { return }
+        self.done = nil
+        connection.cancel()
+        done(result)
+    }
+
+    private func ask() {
+        guard done != nil else { return }
+        // iOS asks for the local network at the first try, so there is time to answer that.
+        let denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+        if tries >= 40 { finish(.failure(denied ? .notAllowed : .noAnswer)); return }
+        tries += 1
+        if let pairing {
+            connection.send(content: Wire.hello(pairing, random: helloRandom, nonce: Wire.random(12), state: 0, battery: 255), completion: .idempotent)
+        } else {
+            connection.send(content: Wire.pairRequest(invitation, random: random, nonce: Wire.random(12), phoneName: phoneName), completion: .idempotent)
+        }
+        let now = pairing
+        queue.asyncAfter(deadline: .now() + 0.5) { if self.pairing == now { self.ask() } }
+    }
+
+    private func receive() {
+        connection.receiveMessage { packet, _, _, error in
+            if let packet { self.take(Data(packet)) }
+            if error == nil, self.done != nil { self.receive() }
+        }
+    }
+
+    private func take(_ packet: Data) {
+        switch Wire.kind(of: packet) {
+        case .paired where pairing == nil:
+            guard let new = Wire.pairing(from: packet, invitation, random: random) else { return }
+            pairing = new
+            ask()
+        case .welcome:
+            guard let pairing, Wire.session(from: packet, pairing, random: helloRandom) != nil else { return }
+            finish(.success(pairing))
+        case .refused:
+            if let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { finish(.failure(.refused(why))) }
+        default: break
+        }
+    }
+}

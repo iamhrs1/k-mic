@@ -1,0 +1,72 @@
+import CryptoKit
+import Foundation
+
+// Compares the app's packets with a real exchange recorded from the PC program (example.txt), and tries the sound buffer.
+// Runs on GitHub's Mac at every build.
+
+var failed = 0
+func check(_ ok: Bool, _ what: String) {
+    print(ok ? "ok    " + what : "FAIL  " + what)
+    if !ok { failed += 1 }
+}
+
+func hex(_ text: String) -> Data {
+    var data = Data(), rest = Substring(text)
+    while rest.count >= 2 { data.append(UInt8(rest.prefix(2), radix: 16)!); rest = rest.dropFirst(2) }
+    return data
+}
+
+var example: [String: String] = [:]
+for line in try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8).split(whereSeparator: \.isNewline) {
+    let parts = line.split(separator: "=", maxSplits: 1).map { String($0) }
+    example[parts[0]] = parts[1]
+}
+func value(_ name: String) -> Data { hex(example[name]!) }
+
+let invitation = Wire.Invitation(code: example["code"]!)!
+check(invitation.host == "127.0.0.1" && Wire.ports.contains(invitation.port) && invitation.secret.count == 16, "the QR code is read")
+check(Wire.Invitation(code: "https://example.com") == nil && Wire.Invitation(code: "PHONEMIC1:abc") == nil, "other QR codes are refused")
+check(Wire.pairRequest(invitation, random: value("pairRandom"), nonce: value("pairNonce"), phoneName: "Example iPhone") == value("pairPacket"), "the pairing request is what the PC expects")
+
+let pairing = Wire.pairing(from: value("pairedPacket"), invitation, random: value("pairRandom"))!
+check(pairing.key == value("key") && pairing.id == value("phoneId") && pairing.pcName == "Example PC", "the PC's answer gives the same key")
+var changed = value("pairedPacket")
+changed[20] ^= 1
+check(Wire.pairing(from: changed, invitation, random: value("pairRandom")) == nil, "a changed answer is refused")
+
+check(Wire.hello(pairing, random: value("helloRandom"), nonce: value("helloNonce"), state: Wire.micModeOn, battery: 82) == value("helloPacket"), "the start request is what the PC expects")
+let session = Wire.session(from: value("welcomePacket"), pairing, random: value("helloRandom"))!
+let samples = value("samples").withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+let sound = samples.withUnsafeBufferPointer { session.sound(position: 0, age: 12000, pcTime: 0, sincePcTime: 0, state: Wire.micModeOn, battery: 82, samples: $0) }
+check(sound == value("soundPacket"), "a packet with sound is what the PC expects")
+
+let receipt = session.receipt(value("receivedPacket"))
+check(receipt?.pcTime == UInt32(example["receivedTime"]!) && receipt?.newest == 1 && receipt?.count == 1, "the PC's receipt is understood")
+check(session.receipt(value("receivedPacket")) == nil, "the same receipt again is refused")
+
+let status = value("statusPacket")
+let content = Wire.open(status.part(16, status.count - 16), session.toPC, Wire.counter(2), status.part(0, 16))!
+let again = session.sound(position: content.number(0), age: content.number(8), pcTime: content.number(12), sincePcTime: content.number(16), state: content[20], battery: content[21], samples: UnsafeBufferPointer(start: nil, count: 0))
+check(again == status && content.number(0) == UInt64(480), "a packet with only the state is what the PC expects")
+
+// The buffer between the microphone and the sending thread
+let ring = PMRingCreate()
+var out = [Int16](repeating: 0, count: 480), position: UInt64 = 0, newestAt: UInt64 = 0, right = true, next = 0, taken = 0
+for block in 0..<2000 {
+    let count = block % 3 == 0 ? 256 : 240
+    let piece = (0..<count).map { Int16(truncatingIfNeeded: next + $0) }
+    next += count
+    PMRingWrite(ring, piece, Int32(count), 1 << 40)
+    while PMRingRead(ring, &out, 480, &position, &newestAt) {
+        right = right && position == taken && (0..<480).allSatisfy { out[$0] == Int16(truncatingIfNeeded: taken + $0) }
+        taken += 480
+    }
+}
+check(right && next - taken < 480, "sound passes the buffer unchanged")
+PMRingWrite(ring, [Int16](repeating: 7, count: 8000), 8000, 1 << 40)
+check(PMRingRead(ring, &out, 480, &position, &newestAt) && Int(position) == next + 8000 - 480 && newestAt == 1 << 40, "after a hold-up it goes on with the newest sound")
+check(abs(PMHostSeconds(PMHostTicks(0.01)) - 0.01) < 1e-6, "time is converted correctly")
+PMRingDestroy(ring)
+
+print(failed == 0 ? "All checks passed." : "\(failed) checks failed.")
+exit(failed == 0 ? 0 : 1)
