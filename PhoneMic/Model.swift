@@ -181,7 +181,8 @@ final class Model: ObservableObject {
         }
         if old != .invalid { UIApplication.shared.endBackgroundTask(old) }
         let left = UIApplication.shared.backgroundTimeRemaining
-        Diary.note(awake == .invalid ? "iOS gives no time in the background" : left < 1000 ? "\(Int(left)) s left in the background" : "App is open")
+        Diary.note(awake == .invalid ? "iOS gives no time in the background" : left < 1000 ? "\(Int(left)) s left in the background"
+            : UIApplication.shared.applicationState == .background ? "In the background, no limit yet" : "App is open")
     }
 
     private func rest() {

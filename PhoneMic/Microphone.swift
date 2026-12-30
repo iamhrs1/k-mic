@@ -16,6 +16,7 @@ final class Microphone {
     private var wanted = false, voice = true
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
     private var attempt = 0, over = true                        // over: iOS has not reported an interruption that still goes on
+    private var onSince = 0.0                                   // when the microphone was last started
     private var hope: Double?, told = false                     // since when the microphone should be free again
     private var failures = 0, lastCode = 0
     private var observers: [NSObjectProtocol] = []
@@ -27,7 +28,7 @@ final class Microphone {
                 let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
                 let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
                 Diary.note(began ? "Interruption began" + (reason.map { ", reason \($0)" } ?? "") : "Interruption ended")
-                self?.queue.async { if began { self?.interrupted() } else { self?.continueAfter() } }
+                self?.queue.async { if began { self?.interrupted() } else { self?.interruptionEnded() } }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
                 Diary.note("iOS restarted its sound system")
@@ -58,8 +59,14 @@ final class Microphone {
         }
     }
 
-    /// No sound has come for a while although nothing was reported.
-    func revive() { queue.async { if self.state == .on { Diary.note("No sound from the microphone"); self.continueAfter() } } }
+    /// No sound has come for a while although nothing was reported. A microphone that has only just started gets time for its first sound.
+    func revive() {
+        queue.async {
+            guard self.state == .on, Self.now() - self.onSince >= 2.5 else { return }
+            Diary.note("No sound from the microphone")
+            self.continueAfter()
+        }
+    }
 
     private func interrupted() {
         guard wanted else { return }
@@ -71,6 +78,12 @@ final class Microphone {
         lastCode = 0
         state = .interrupted
         again()
+    }
+
+    /// After a long call the microphone can be running again before iOS reports the end. Then it must be left alone: in the
+    /// background iOS lets it start only once. If it turns out to be silent, revive() starts it again.
+    private func interruptionEnded() {
+        if state == .on { Diary.note("Microphone already on"); over = true } else { continueAfter() }
     }
 
     private func continueAfter() {
@@ -97,6 +110,7 @@ final class Microphone {
             over = true
             hope = nil
             failures = 0
+            onSince = Self.now()
             state = .on
         } catch {
             failures += 1
