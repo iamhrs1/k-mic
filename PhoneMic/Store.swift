@@ -16,6 +16,11 @@ enum Store {
         return try? JSONDecoder().decode(Wire.Pairing.self, from: data)
     }
 
+    static func remove() {
+        SecItemDelete(query as CFDictionary)
+        try? FileManager.default.removeItem(at: file)
+    }
+
     static func save(_ pairing: Wire.Pairing) {
         guard let data = try? JSONEncoder().encode(pairing) else { return }
         SecItemDelete(query as CFDictionary)

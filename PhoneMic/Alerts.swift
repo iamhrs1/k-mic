@@ -2,34 +2,37 @@ import UserNotifications
 
 /// Notifications for what cannot be seen while the iPhone is locked. iOS shows them only while the app is not open.
 enum Alerts {
-    enum Kind: String, CaseIterable { case paused, blocked, stopped }
+    enum Kind: String, CaseIterable { case unavailable, paused, blocked, closed, stopped }
+
+    /// The switch in the settings.
+    static var on: Bool { UserDefaults.standard.object(forKey: "alerts") as? Bool ?? true }
 
     static func ask() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
 
-    static func show(_ kind: Kind, after seconds: Double = 0) {
-        clear()
-        let content = UNMutableNotificationContent()
+    static func text(_ kind: Kind) -> (title: String, body: String) {
         switch kind {
-        case .paused:
-            // Set up in advance: during a call iOS may stop the app altogether. Without a sound, as the call may still go on.
-            content.title = "Microphone Interrupted"
-            content.body = "If k-mic does not continue by itself, open the app."
-            content.interruptionLevel = .passive
-        case .blocked:
-            content.title = "Microphone Interrupted"
-            content.body = "Open k-mic to continue."
-            content.sound = .default
-        case .stopped:
-            content.title = "Microphone Stopped"
-            content.body = "The PC could not be reached for 10 minutes."
-            content.sound = .default
+        case .unavailable: ("PC Unavailable", "Your PC is not receiving audio. Reconnecting automatically.")
+        case .paused: ("Microphone Interrupted", "A call or the system is using the microphone. Open the app if audio does not resume.")
+        case .blocked: ("Microphone Interrupted", "Open the app to resume audio.")
+        case .closed: ("Microphone Stopped", "The app was closed. Open it to resume.")
+        case .stopped: ("Microphone Stopped", "Your PC was unavailable for 10 minutes. Open the app to resume.")
         }
-        let trigger = seconds > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false) : nil
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: kind.rawValue, content: content, trigger: trigger))
     }
 
-    static func clear() {
-        let all = Kind.allCases.map(\.rawValue), center = UNUserNotificationCenter.current()
+    /// Setting up the same kind again replaces the earlier one. `done` runs on any thread.
+    static func show(_ kind: Kind, after seconds: Double = 0, done: (() -> Void)? = nil) {
+        guard on else { done?(); return }
+        let content = UNMutableNotificationContent(), text = text(kind)
+        content.title = text.title
+        content.body = text.body
+        // During a call without a sound, as the call may still go on.
+        if kind == .paused { content.interruptionLevel = .passive } else { content.sound = .default }
+        let trigger = seconds > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false) : nil
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: kind.rawValue, content: content, trigger: trigger)) { _ in done?() }
+    }
+
+    static func clear(_ kinds: [Kind] = Kind.allCases) {
+        let all = kinds.map(\.rawValue), center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: all)
         center.removeDeliveredNotifications(withIdentifiers: all)
     }

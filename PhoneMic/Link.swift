@@ -9,6 +9,10 @@ final class Link {
     /// How long the PC may be away before this gives up, in seconds.
     static let patience = 600.0
 
+    /// Whether it gives up at all. Belongs to the queue below.
+    private var givesUp = true
+    func setGivesUp(_ new: Bool) { queue.async { self.givesUp = new } }
+
     /// Called on any thread.
     var changed: ((State) -> Void)?
     /// The PC answered at another address or port than last time.
@@ -129,7 +133,7 @@ final class Link {
         // Counted in small steps, so time in which iOS had stopped the app doesn't count.
         away += min(now - lastTick, 1)
         lastTick = now
-        if away >= Self.patience {
+        if givesUp, away >= Self.patience {
             away = 0
             gaveUp?()
             return

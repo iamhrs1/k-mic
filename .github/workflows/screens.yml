@@ -1,0 +1,63 @@
+# Takes pictures of all screens in the simulator, with made-up names, to compare them with the design.
+# The pictures are at the end of the run's summary as text (base64), so they can be read without a sign-in.
+name: Screens
+
+on:
+  push:
+    branches: [main]
+    paths: ['PhoneMic/*View.swift', 'PhoneMic/PhoneMicApp.swift', 'PhoneMic/Assets.xcassets/**', '.github/workflows/screens.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build for the simulator
+        run: |
+          mkdir -p build/shots
+          device=$(xcrun simctl list devices available | grep -E 'iPhone 1[67]( Pro)? \(' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          echo "device=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device" &
+          xcodebuild -project PhoneMic.xcodeproj -target PhoneMic -configuration Release -sdk iphonesimulator -arch "$(uname -m)" \
+            SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
+          [ $result = 0 ] || echo "::error::$(grep -E 'error:' build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
+          exit $result
+
+      - name: Take the pictures
+        run: |
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/xcode/Release-iphonesimulator/PhoneMic.app
+          xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
+          shot() {
+            xcrun simctl terminate "$device" app.phonemic.ios 2>/dev/null || true
+            xcrun simctl launch "$device" app.phonemic.ios -screen "$1" >/dev/null
+            sleep "${3:-5}"
+            xcrun simctl io "$device" screenshot "build/shots/$2.png" 2>/dev/null
+            sips -Z 844 -s format jpeg -s formatOptions 60 "build/shots/$2.png" --out "build/shots/$2.jpg" >/dev/null
+          }
+          shot active warmup 25
+          for s in active connecting lost inactive interrupted silent microphoneOff networkOff unknown version settings pair camera; do shot $s $s; done
+          xcrun simctl ui "$device" content_size accessibility-extra-large
+          for s in active version settings camera; do shot $s large-$s; done
+          rm build/shots/warmup.*
+          for f in build/shots/*.jpg; do echo "shot:$(basename "$f" .jpg):$(base64 < "$f" | tr -d '\n'):end"; done > build/shots.txt
+          ls -l build/shots.txt
+          { echo '```'; cat build/shots.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens
+          path: build/shots/*.png
+          retention-days: 7

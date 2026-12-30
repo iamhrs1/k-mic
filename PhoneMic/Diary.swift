@@ -50,28 +50,32 @@ enum Diary {
     }
 }
 
-struct DiarySheet: View {
-    @Environment(\.dismiss) private var dismiss
+struct LogView: View {
+    @EnvironmentObject private var model: Model
     @State private var text = Diary.text
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let details = model.details { Text(details).font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
+                }
                 Text(text.isEmpty ? "Nothing has been logged yet." : text)
                     .font(.caption.monospaced())
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
-                    .padding()
             }
-            .defaultScrollAnchor(.bottom)
-            .navigationTitle("Log")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { ShareLink(item: text).disabled(text.isEmpty) }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Clear Log", role: .destructive) { Diary.clear(); text = "" }.disabled(text.isEmpty)
-                }
+            .padding()
+        }
+        .defaultScrollAnchor(.bottom)
+        .background(.black)
+        .navigationTitle("Log")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { text = Diary.text }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Clear Log", systemImage: "trash") { Diary.clear(); text = "" }.disabled(text.isEmpty)
+                ShareLink(item: text).disabled(text.isEmpty)
             }
         }
     }

@@ -13,7 +13,7 @@ final class Microphone {
 
     private let unit = PMMicCreate()
     private let queue = DispatchQueue(label: "microphone", qos: .userInitiated)     // everything below belongs to it
-    private var wanted = false, voice = true
+    private var wanted = false, voice = true, source: String?
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
     private var attempt = 0, over = true                        // over: iOS has not reported an interruption that still goes on
     private var onSince = 0.0                                   // when the microphone was last started
@@ -41,10 +41,12 @@ final class Microphone {
         ]
     }
 
-    func start(voice: Bool) {
+    /// `source` is one of the iPhone's microphones, or nil to leave the choice to iOS.
+    func start(voice: Bool, source: String?) {
         queue.async {
             self.wanted = true
             self.voice = voice
+            self.source = source
             self.continueAfter()
         }
     }
@@ -106,7 +108,7 @@ final class Microphone {
         PMMicStop(unit)
         do {
             try open()
-            if state != .on || failures > 0 { Diary.note("Microphone on" + (failures > 0 ? " after \(failures) failed tries" : "")) }
+            if state != .on || failures > 0 { Diary.note("Microphone on" + (failures > 0 ? " after \(failures) failed tries" : "") + (source == nil ? "" : ", " + Self.current)) }
             over = true
             hope = nil
             failures = 0
@@ -147,14 +149,58 @@ final class Microphone {
 
     private func open() throws {
         let session = AVAudioSession.sharedInstance()
-        // Mixing lets sound in other apps go on, and keeps them from taking the microphone away when they play something.
-        try session.setCategory(.playAndRecord, mode: voice ? .default : .measurement, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+        try Self.prepare(session, voice)
         try session.setPreferredSampleRate(48000)
         try session.setPreferredIOBufferDuration(0.005)
         try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+        choose(session)
         try session.setActive(true)
         let status = PMMicStart(unit, voice)
         if status != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+
+    /// Mixing lets sound in other apps go on, and keeps them from taking the microphone away when they play something.
+    private static func prepare(_ session: AVAudioSession, _ voice: Bool) throws {
+        try session.setCategory(.playAndRecord, mode: voice ? .default : .measurement, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+    }
+
+    // MARK: The iPhone's microphones
+
+    struct Source: Identifiable, Equatable { let id: String, name: String, note: String? }
+
+    private static func id(_ source: AVAudioSessionDataSourceDescription) -> String { source.orientation?.rawValue ?? source.dataSourceName }
+
+    private static func own(_ session: AVAudioSession) -> AVAudioSessionPortDescription? { session.availableInputs?.first { $0.portType == .builtInMic } }
+
+    /// The chosen microphone, or iOS' own choice. A refusal doesn't matter: then iOS chooses.
+    private func choose(_ session: AVAudioSession) {
+        let port = Self.own(session)
+        if let source, let port, let wanted = port.dataSources?.first(where: { Self.id($0) == source }) {
+            try? session.setPreferredInput(port)
+            try? port.setPreferredDataSource(wanted)
+        } else if session.preferredInput != nil {
+            try? port?.setPreferredDataSource(nil)
+            try? session.setPreferredInput(nil)
+        }
+    }
+
+    private static var current: String { AVAudioSession.sharedInstance().inputDataSource?.dataSourceName ?? "chosen by iOS" }
+
+    /// Asks the iPhone for its microphones. Answers on any thread.
+    func findSources(_ found: @escaping ([Source]) -> Void) {
+        queue.async {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playAndRecord { try? Self.prepare(session, self.voice) }        // otherwise iOS reports none
+            found((Self.own(session)?.dataSources ?? []).map {
+                let note: String? = switch $0.orientation {
+                    case .bottom?: "Beside the charging port"
+                    case .front?: "Above the display"
+                    case .back?: "Beside the cameras"
+                    default: nil
+                }
+                return Source(id: Self.id($0), name: $0.dataSourceName, note: note)
+            })
+        }
     }
 
     // MARK: For the sending thread

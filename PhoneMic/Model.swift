@@ -52,19 +52,58 @@ final class Sender {
 
 @MainActor
 final class Model: ObservableObject {
-    @Published private(set) var pairing = Store.load()
+    /// What the main screen shows. See Look for the words.
+    enum Screen: String {
+        case active, connecting, lost, inactive, interrupted
+        case silent                         // the microphone runs but gives nothing, or doesn't start
+        case microphoneOff, networkOff      // not allowed in the iPhone's settings
+        case unknown, version               // refused by the PC
+    }
+
+    struct Problem { let title: String, text: String, settings: Bool }
+
+    @Published private(set) var pairing = Model.firstPairing
     @Published private(set) var running = false
     @Published private(set) var microphoneState = Microphone.State.off
     @Published private(set) var linkState = Link.State.off
     @Published private(set) var pairingNow = false
-    @Published private(set) var details = ""
-    @Published var message: String?
-    @Published var micMode = UserDefaults.standard.object(forKey: "micMode") as? Bool ?? true {
+    @Published private(set) var denied = false              // no access to the microphone
+    @Published private(set) var settling = false            // just started, so nothing is wrong yet
+    @Published private(set) var lostLong = false
+    @Published private(set) var sources: [Microphone.Source] = []
+    @Published var problem: Problem?
+
+    // MARK: Settings
+
+    private static func setting(_ name: String) -> Bool { UserDefaults.standard.object(forKey: name) as? Bool ?? true }
+
+    @Published var micMode = Model.setting("micMode") {
         didSet {
             guard micMode != oldValue else { return }
             UserDefaults.standard.set(micMode, forKey: "micMode")
             tellState()
-            if running { microphone.start(voice: micMode) }
+            if running { settle(); microphone.start(voice: micMode, source: source) }
+        }
+    }
+    /// One of the iPhone's microphones, or nil for Automatic.
+    @Published var source = UserDefaults.standard.string(forKey: "microphone") {
+        didSet {
+            guard source != oldValue else { return }
+            UserDefaults.standard.set(source, forKey: "microphone")
+            if running { settle(); microphone.start(voice: micMode, source: source) }
+        }
+    }
+    @Published var connectOnLaunch = Model.setting("connectOnLaunch") { didSet { UserDefaults.standard.set(connectOnLaunch, forKey: "connectOnLaunch") } }
+    @Published var stopWhenAway = Model.setting("stopWhenAway") {
+        didSet {
+            UserDefaults.standard.set(stopWhenAway, forKey: "stopWhenAway")
+            link.setGivesUp(stopWhenAway)
+        }
+    }
+    @Published var alerts = Alerts.on {
+        didSet {
+            UserDefaults.standard.set(alerts, forKey: "alerts")
+            if alerts { Alerts.ask() } else { Alerts.clear() }
         }
     }
 
@@ -74,18 +113,24 @@ final class Model: ObservableObject {
     private var attempt: PairingAttempt?
     private var timer: Timer?
     private var awake = UIBackgroundTaskIdentifier.invalid
-    private var stopNote: String?
+    private var launched = false, stoppedByItself = false
+    private var settlingSince = 0.0, lostSince = 0.0, seconds = 0
+    private var ending: NSObjectProtocol?
 
     init() {
         sender = Sender(microphone, link)
         let sender = self.sender
         link.report = { sender.about }
+        link.setGivesUp(stopWhenAway)
         microphone.changed = { [weak self] new in Self.onMain { [weak self] in self?.microphoneChanged(new) } }
         microphone.struggling = { [weak self] in Self.onMain { [weak self] in self?.microphoneStruggles() } }
         link.changed = { [weak self] new in Self.onMain { [weak self] in self?.linkChanged(new) } }
-        link.moved = { [weak self] new in Self.onMain { [weak self] in self?.pairing = new; Store.save(new) } }
+        link.moved = { [weak self] new in Self.onMain { [weak self] in self?.moved(new) } }
         link.gaveUp = { [weak self] in Self.onMain { [weak self] in self?.gaveUp() } }
         UIDevice.current.isBatteryMonitoringEnabled = true
+        ending = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closing() }
+        }
     }
 
     /// Unlike tasks, this keeps the order.
@@ -93,25 +138,38 @@ final class Model: ObservableObject {
         DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
     }
 
+    private static func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
     // MARK: Start and Stop
+
+    /// The app is on the screen: opened, or back from another app or a question by iOS.
+    func becameActive() {
+        denied = AVAudioApplication.shared.recordPermission == .denied
+        guard Self.demo == nil else { return }
+        if connectOnLaunch, !launched || stoppedByItself { start() }
+        launched = true
+    }
 
     func start() {
         guard let pairing, !running else { return }
         running = true
-        stopNote = nil
+        stoppedByItself = false
+        lostLong = false
+        settle()
         Diary.note("Start")
         Alerts.clear()
         Task {
             guard await AVAudioApplication.requestRecordPermission() else {
                 running = false
-                message = "k-mic needs access to the microphone. Allow it in Settings > Privacy & Security > Microphone."
+                denied = true
                 return
             }
             guard running else { return }       // stopped while iOS was asking
-            Alerts.ask()
+            if alerts { Alerts.ask() }
             tellState()
+            seconds = 0
             look()
-            microphone.start(voice: micMode)
+            microphone.start(voice: micMode, source: source)
             sender.start()
             link.start(pairing)
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor [weak self] in self?.look() } }
@@ -122,8 +180,10 @@ final class Model: ObservableObject {
     }
 
     func stop() {
+        stoppedByItself = false
         guard running else { return }
         running = false
+        settling = false
         Diary.note("Stop")
         timer?.invalidate()
         timer = nil
@@ -134,9 +194,27 @@ final class Model: ObservableObject {
             for _ in 0..<3 { link.send(position: 0, age: 0, state: Wire.stopped, battery: battery, samples: UnsafeBufferPointer(start: nil, count: 0)) }
         }
         microphone.stop()
-        details = ""
         Alerts.clear()
         rest()
+    }
+
+    /// The app is being closed. iOS leaves it a moment to tell the PC, and to say so on the iPhone.
+    private func closing() {
+        guard running else { return }
+        stop()
+        Diary.note("App closed")
+        let shown = DispatchSemaphore(value: 0)
+        Alerts.show(.closed) { shown.signal() }
+        _ = shown.wait(timeout: .now() + 1)
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+
+    private func gaveUp() {
+        guard running else { return }
+        stop()
+        Diary.note("PC away for 10 minutes")
+        stoppedByItself = true
+        Alerts.show(.stopped)
     }
 
     // MARK: Staying alive
@@ -145,12 +223,15 @@ final class Model: ObservableObject {
         microphoneState = new
         tellState()
         guard running else { return }
+        if new != .on { Alerts.clear([.closed, .unavailable]) }     // iOS may put the app to sleep now, which is not the same as closing it
         switch new {
         case .interrupted:
             stayAwake()
+            Alerts.clear([.blocked])
             Alerts.show(.paused, after: 60)
         case .on:
-            Alerts.clear()
+            settle()
+            Alerts.clear([.paused, .blocked])
             rest()
         default: break
         }
@@ -161,13 +242,31 @@ final class Model: ObservableObject {
     private func microphoneStruggles() {
         guard running else { return }
         stayAwake()
+        Alerts.clear([.paused])
         Alerts.show(.blocked, after: 8)
     }
 
     private func linkChanged(_ new: Link.State) {
         func reached(_ state: Link.State) -> Bool { state == .active || state == .connected }
-        if reached(new) != reached(linkState) { Diary.note(reached(new) ? "PC reached" : "PC not reached") }
+        let before = reached(linkState), after = reached(new)
+        if before != after { Diary.note(after ? "PC reached" : "PC not reached") }
         linkState = new
+        guard running else { return }
+        if new == .active { settling = false } else if new == .connected { settle() } else if before { settling = false }
+        if after {
+            lostLong = false
+            Alerts.clear([.unavailable])
+        } else if before {
+            lostSince = Self.now()
+            // Not for a short loss of Wi-Fi. During a call the microphone is the news, not the PC.
+            if microphoneState == .on { Alerts.show(.unavailable, after: 5) }
+        }
+    }
+
+    private func moved(_ new: Wire.Pairing) {
+        guard new.id == pairing?.id else { return }         // removed meanwhile
+        pairing = new
+        Store.save(new)
     }
 
     /// Without a running microphone iOS soon puts the app to sleep. This gives it about half a minute, each time it is asked for.
@@ -191,44 +290,36 @@ final class Model: ObservableObject {
         awake = .invalid
     }
 
-    private func gaveUp() {
-        guard running else { return }
-        stop()
-        stopNote = "Stopped because the PC could not be reached for 10 minutes."
-        Alerts.show(.stopped)
-    }
-
     private func tellState() {
         let silent = microphoneState != .on && microphoneState != .off
         sender.set(state: (micMode ? Wire.micModeOn : 0) | (silent ? Wire.interrupted : 0))
     }
 
-    /// Once a second: the battery for the PC, and the figures while someone is looking.
+    private func settle() {
+        settling = true
+        settlingSince = Self.now()
+    }
+
+    /// Once a second. Changes what is shown only when something is different, so a locked iPhone draws nothing.
     private func look() {
-        let level = UIDevice.current.batteryLevel
+        guard running else { return }
+        let level = UIDevice.current.batteryLevel, now = Self.now()
         sender.set(battery: level < 0 ? 255 : UInt8(min(100, max(0, (level * 100).rounded()))))
-        guard UIApplication.shared.applicationState == .active, running else { return }
-        let audio = AVAudioSession.sharedInstance(), counts = link.counts
-        let mode = switch AVCaptureDevice.activeMicrophoneMode {
-            case .standard: "Standard"
-            case .wideSpectrum: "Wide Spectrum"
-            case .voiceIsolation: "Voice Isolation"
-            @unknown default: "Other"
+        if settling, now - settlingSince > 5 {
+            settling = false
+            lostSince = now
         }
-        let new = [
-            "Microphone: \(audio.currentRoute.inputs.first?.portName ?? "none")",
-            "Mic Mode: \(micMode ? mode : "off")",
-            String(format: "Blocks of %.1f ms, hardware %.1f ms", microphone.blockMilliseconds, audio.inputLatency * 1000),
-            "Packets sent \(counts.sent), arrived \(counts.received)"
-        ].joined(separator: "\n")
-        if new != details { details = new }
+        if !lostLong, screen == .lost, now - lostSince > 10 { lostLong = true }
+        // If iOS or a crash ends the app without a word, this one is no longer put off and appears.
+        if microphoneState == .on, seconds % 10 == 0 { Alerts.show(.closed, after: 30) }
+        seconds += 1
     }
 
     // MARK: Pairing
 
     func scanned(_ code: String) {
         guard let invitation = Wire.Invitation(code: code) else {
-            message = "This is not a k-mic code. Scan the code shown in k-mic on the PC."
+            problem = Problem(title: "Code Not Recognized", text: "Scan the code shown by k-mic on your PC.", settings: false)
             return
         }
         stop()
@@ -246,50 +337,105 @@ final class Model: ObservableObject {
             pairing = new
             Store.save(new)
             start()
-        case .failure(.noAnswer): message = "The PC did not answer. Make sure both devices are on the same Wi-Fi and the PC still shows the code."
-        case .failure(.notAllowed): message = Self.networkMessage
-        case .failure(.refused(.otherVersion)): message = Self.versionMessage
-        case .failure(.refused): message = "This code has expired or was already used. Scan the new code on the PC."
+        case .failure(.noAnswer):
+            problem = Problem(title: "PC Not Found", text: "Connect the iPhone and the PC to the same network, and keep the code open on the PC. A VPN or a guest Wi-Fi can block the connection.", settings: false)
+        case .failure(.notAllowed):
+            problem = Problem(title: "Local Network Access Off", text: "Allow access in iPhone Settings, then scan the code again.", settings: true)
+        case .failure(.refused(.otherVersion)):
+            problem = Problem(title: "Update Required", text: "The app and the PC program are different versions. Install the matching versions.", settings: false)
+        case .failure(.refused):
+            problem = Problem(title: "Code No Longer Valid", text: "Scan the new code shown on your PC.", settings: false)
         }
     }
 
-    static let networkMessage = "k-mic needs access to the local network. Allow it in Settings > Privacy & Security > Local Network."
-    static let versionMessage = "The app and the PC program have different versions. Install the matching versions."
+    func remove() {
+        stop()
+        Store.remove()
+        pairing = nil
+    }
 
-    // MARK: For the screen
+    // MARK: The iPhone's microphones
 
-    var title: String {
-        if pairingNow { return "Pairing…" }
-        guard running else { return pairing == nil ? "Not Paired" : "Ready" }
+    /// Goes back to Automatic if the chosen microphone no longer exists.
+    func findSources() {
+        guard Self.demo == nil else {
+            sources = [("Bottom", "Beside the charging port"), ("Front", "Above the display"), ("Back", "Beside the cameras")].map { .init(id: $0.0, name: $0.0, note: $0.1) }
+            return
+        }
+        microphone.findSources { [weak self] found in
+            Self.onMain { [weak self] in
+                guard let self else { return }
+                if self.sources != found { self.sources = found }
+                if let source = self.source, !found.isEmpty, !found.contains(where: { $0.id == source }) { self.source = nil }
+            }
+        }
+    }
+
+    var sourceName: String { sources.first { $0.id == source }?.name ?? source ?? "Automatic" }
+
+    // MARK: For the screens
+
+    var screen: Screen {
+        if let demo = Self.demo { return Screen(rawValue: demo) ?? .active }
+        guard running else { return denied ? .microphoneOff : .inactive }
         switch microphoneState {
-        case .interrupted, .blocked: return "Microphone Interrupted"
-        case .failed: return "Microphone Unavailable"
-        default: break
+        case .interrupted, .blocked: return .interrupted
+        case .failed: return settling ? .connecting : .silent
+        case .on, .off: break
         }
         switch linkState {
-        case .active: return "Microphone Active"
-        case .refused, .notAllowed: return "Not Connected"
-        default: return "Connecting…"
+        case .active: return .active
+        case .notAllowed: return settling ? .connecting : .networkOff
+        case .refused(.otherVersion): return .version
+        case .refused: return .unknown
+        case .connected: return settling ? .connecting : .silent
+        case .off, .searching: return settling ? .connecting : .lost
         }
     }
 
-    var subtitle: String {
-        if pairingNow { return "Contacting the PC." }
-        guard let pairing else { return "Scan the code shown in k-mic on the PC." }
-        guard running else { return stopNote ?? "Paired with \(pairing.pcName)." }
-        switch microphoneState {
-        case .interrupted: return "iOS is using the microphone, for example for a call or Siri. k-mic continues afterwards."
-        case .blocked: return "iOS does not restart the microphone in the background. k-mic must be open to continue."
-        case .failed(let why): return why + " Trying again."
-        default: break
-        }
-        switch linkState {
-        case .active: return "Connected to \(pairing.pcName)."
-        case .connected: return "Connected to \(pairing.pcName). Waiting for sound from the microphone."
-        case .notAllowed: return Self.networkMessage
-        case .refused(.otherVersion): return Self.versionMessage
-        case .refused: return "\(pairing.pcName) does not recognize this iPhone. Scan a new code on the PC."
-        default: return "Looking for \(pairing.pcName). k-mic must be open on the PC."
-        }
+    /// Replaces the usual text of a state when there is more to say.
+    var detail: String? {
+        if screen == .lost, lostLong { return "Open k-mic on your PC and connect both to the same network." }
+        if screen == .inactive, stoppedByItself { return "Your PC was unavailable for 10 minutes." }
+        return nil
     }
+
+    /// The cable works through Personal Hotspot, which always uses these addresses.
+    var wayName: String { pairing?.host.hasPrefix("172.20.10.") == true ? "Personal Hotspot" : "Wi-Fi" }
+
+    /// Figures for the log page.
+    var details: String? {
+        guard running else { return nil }
+        let audio = AVAudioSession.sharedInstance(), counts = link.counts
+        let mode = switch AVCaptureDevice.activeMicrophoneMode {
+            case .standard: "Standard"
+            case .wideSpectrum: "Wide Spectrum"
+            case .voiceIsolation: "Voice Isolation"
+            @unknown default: "Other"
+        }
+        return [
+            "Microphone: \(audio.currentRoute.inputs.first?.portName ?? "none"), \(audio.inputDataSource?.dataSourceName ?? "chosen by iOS")",
+            "Mic Mode: \(micMode ? mode : "off")",
+            String(format: "Blocks of %.1f ms, hardware %.1f ms", microphone.blockMilliseconds, audio.inputLatency * 1000),
+            "Packets sent \(counts.sent), arrived \(counts.received)"
+        ].joined(separator: "\n")
+    }
+
+    // MARK: Pictures of the screens
+
+    /// In the simulator, `-screen <name>` shows one state with made-up names, for pictures to compare with the design.
+    /// Not part of the app for iPhones.
+    #if targetEnvironment(simulator)
+    static let demo = UserDefaults.standard.string(forKey: "screen")
+    static var firstPairing: Wire.Pairing? {
+        demo == nil || demo == "pair" || demo == "camera" ? nil : Wire.Pairing(id: Data(), key: Data(), host: "192.0.2.1", port: 8470, pcName: "My Laptop")
+    }
+    static var firstPages: [MainView.Page] { demo == "settings" ? [.settings] : [] }
+    static var cameraForPictures: Bool? { demo == "pair" ? true : demo == "camera" ? false : nil }
+    #else
+    static let demo: String? = nil
+    static var firstPairing: Wire.Pairing? { Store.load() }
+    static var firstPages: [MainView.Page] { [] }
+    static var cameraForPictures: Bool? { nil }
+    #endif
 }
