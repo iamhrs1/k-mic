@@ -66,6 +66,7 @@ struct SettingsView: View {
                 .foregroundStyle(Color(uiColor: .secondaryLabel))
             }
             .menuOrder(.fixed)
+            .id(model.sources.map(\.id))            // a menu that is already on the screen doesn't take up new entries by itself
             .accessibilityLabel("Microphone")
             .accessibilityValue(model.sourceName)
         }

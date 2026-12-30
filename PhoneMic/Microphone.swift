@@ -176,25 +176,20 @@ final class Microphone {
 
     private static func own(_ session: AVAudioSession) -> AVAudioSessionPortDescription? { session.availableInputs?.first { $0.portType == .builtInMic } }
 
-    /// iOS names its microphones only while voice processing isn't running, so they are looked up before and remembered.
-    private func learn(_ session: AVAudioSession) -> Bool {
-        guard let port = Self.own(session), let found = port.dataSources, !found.isEmpty else { return false }
+    /// Remembers the microphones iOS names. If it names none at the moment, the ones from before still count.
+    private func learn(_ session: AVAudioSession) {
+        guard let port = Self.own(session), let found = port.dataSources, !found.isEmpty else { return }
         self.port = port
         known = found
-        return true
     }
 
     /// Passes the choice on to iOS, which then keeps it: once after each change, while the app is open. Later, for example after
     /// a call, nothing may get in the way of starting again. A refusal doesn't matter: then iOS chooses.
     private func choose(_ session: AVAudioSession) {
-        let fresh = learn(session)
+        learn(session)
         guard toChoose, over else { return }                    // not during a call
         toChoose = false
         guard source != nil || session.preferredInput != nil else { return }
-        if !fresh {
-            try? session.setActive(false)
-            _ = learn(session)
-        }
         do {
             if let source, let port, let wanted = known.first(where: { Self.id($0) == source }) {
                 try session.setPreferredInput(port)
@@ -213,7 +208,7 @@ final class Microphone {
         queue.async {
             let session = AVAudioSession.sharedInstance()
             if session.category != .playAndRecord { try? Self.prepare(session, self.voice) }        // otherwise iOS reports none
-            _ = self.learn(session)
+            self.learn(session)
             found(self.known.map {
                 let note: String? = switch $0.orientation {
                     case .bottom?: "Beside the charging port"

@@ -146,6 +146,7 @@ final class Model: ObservableObject {
     func becameActive() {
         denied = AVAudioApplication.shared.recordPermission == .denied
         guard Self.demo == nil else { return }
+        findSources()           // before the settings are opened, so the menu is complete from the start
         if connectOnLaunch, !launched || stoppedByItself { start() }
         launched = true
     }
@@ -231,6 +232,7 @@ final class Model: ObservableObject {
             Alerts.show(.paused, after: 60)
         case .on:
             settle()
+            if sources.isEmpty { findSources() }
             Alerts.clear([.paused, .blocked])
             rest()
         default: break
