@@ -33,7 +33,7 @@ jobs:
           mkdir -p build
           check() {
             clang -O2 -Wall -Werror -c PhoneMic/Ring.c -o build/Ring.o &&
-            swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift Checks/main.swift build/Ring.o -o build/checks &&
+            swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift PhoneMic/Search.swift Checks/main.swift build/Ring.o -o build/checks &&
             build/checks Checks/example.txt
           }
           check 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
@@ -68,6 +68,7 @@ jobs:
           test -f "$app/PhoneMic"
           lipo -archs "$app/PhoneMic" | grep -qw arm64
           plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q audio
+          plutil -extract NSBonjourServices xml1 -o - "$app/Info.plist" | grep -q _phonemic._udp
           for text in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription CFBundleIdentifier; do
             plutil -extract "$text" raw "$app/Info.plist"
           done

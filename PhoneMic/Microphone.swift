@@ -3,7 +3,8 @@ import UIKit
 
 /// Keeps the microphone running for as long as it is wanted: after a call, after Siri, and after iOS restarts its sound system.
 final class Microphone {
-    enum State: Equatable { case off, on, interrupted, failed(String) }
+    /// `blocked` means that iOS refuses to start the microphone while the app is in the background.
+    enum State: Equatable { case off, on, interrupted, blocked, failed(String) }
 
     /// Called on any thread.
     var changed: ((State) -> Void)?
@@ -12,7 +13,7 @@ final class Microphone {
     private let queue = DispatchQueue(label: "microphone", qos: .userInitiated)     // everything below belongs to it
     private var wanted = false, voice = true
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
-    private var attempt = 0
+    private var attempt = 0, failures = 0, over = true         // over: iOS has not reported an interruption that still goes on
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -20,14 +21,14 @@ final class Microphone {
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
                 let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
-                self?.queue.async { if began { self?.interrupted() } else { self?.restart() } }
+                self?.queue.async { if began { self?.interrupted() } else { self?.continueAfter() } }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
-                self?.queue.async { self?.restart() }
+                self?.queue.async { self?.continueAfter() }
             },
             // iOS doesn't always say when an interruption is over. Opening the app is a good moment to look.
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
-                self?.queue.async { if self?.state != .on { self?.restart() } }
+                self?.queue.async { if self?.state != .on { self?.continueAfter() } }
             }
         ]
     }
@@ -36,7 +37,7 @@ final class Microphone {
         queue.async {
             self.wanted = true
             self.voice = voice
-            self.restart()
+            self.continueAfter()
         }
     }
 
@@ -57,8 +58,16 @@ final class Microphone {
         guard wanted else { return }
         attempt += 1
         PMMicStop(unit)
+        over = false
+        failures = 0
         state = .interrupted
-        again(after: 3)
+        again()
+    }
+
+    private func continueAfter() {
+        over = true
+        failures = 0
+        restart()
     }
 
     private func restart() {
@@ -67,16 +76,21 @@ final class Microphone {
         PMMicStop(unit)
         do {
             try open()
+            over = true
+            failures = 0
             state = .on
         } catch {
-            if state != .interrupted { state = .failed("The microphone could not be started (\((error as NSError).code)).") }
-            again(after: 3)
+            failures += 1
+            let code = (error as NSError).code, notInBackground = 0x21726563        // "!rec", AVAudioSession.ErrorCode.cannotStartRecording
+            if over, code == notInBackground || (state == .interrupted && failures >= 3) { state = .blocked }
+            else if state != .interrupted, state != .blocked { state = .failed("The microphone could not be started (\(code)).") }
+            again()
         }
     }
 
-    private func again(after seconds: Double) {
+    private func again() {
         let now = attempt
-        queue.asyncAfter(deadline: .now() + seconds) { if self.attempt == now { self.restart() } }
+        queue.asyncAfter(deadline: .now() + (failures < 10 ? 3 : 10)) { if self.attempt == now { self.restart() } }
     }
 
     private func open() throws {

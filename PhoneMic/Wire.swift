@@ -42,6 +42,12 @@ enum Wire {
 
     static func counter(_ number: UInt64) -> Data { Data(count: 4).adding(number) }
 
+    /// The name under which the PC announces itself to this iPhone, made from the pair's key.
+    static func name(for key: Data) -> String {
+        derive(key, Data(), "find", 8).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+    }
+    static let service = "_phonemic._udp"
+
     // MARK: Pairing
 
     /// The content of the QR code.

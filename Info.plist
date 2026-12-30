@@ -8,6 +8,10 @@
 	<string>PhoneMic uses the camera to scan the pairing code on your PC.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PhoneMic connects to your PC over the local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_phonemic._udp</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

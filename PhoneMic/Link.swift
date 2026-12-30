@@ -3,22 +3,29 @@ import Network
 
 /// The way to the PC. Finds it, starts a session, sends sound, and starts over whenever the PC stops answering.
 final class Link {
-    enum State: Equatable { case off, searching, active, refused(Wire.Refusal), notAllowed }
+    /// `active` means the PC has confirmed new sound within the last second, `connected` that it only answers.
+    enum State: Equatable { case off, searching, connected, active, refused(Wire.Refusal), notAllowed }
+
+    /// How long the PC may be away before this gives up, in seconds.
+    static let patience = 600.0
 
     /// Called on any thread.
     var changed: ((State) -> Void)?
-    /// The PC answered on another port than last time.
+    /// The PC answered at another address or port than last time.
     var moved: ((Wire.Pairing) -> Void)?
+    /// The PC has been away for too long.
+    var gaveUp: (() -> Void)?
     /// What to report about this iPhone when starting.
     var report: () -> (state: UInt8, battery: UInt8) = { (0, 255) }
 
     private let queue = DispatchQueue(label: "network", qos: .userInteractive)      // everything below belongs to it, except "shared"
     private var pairing: Wire.Pairing?
     private var connection: NWConnection?
-    private var port: UInt16 = 0
+    private var place: Search.Place?
     private var timer: DispatchSourceTimer?
-    private var random = Data(), nextHello = 0.0, tries = 0
-    private var lastReceipt = 0.0
+    private var random = Data(), nextHello = 0.0, search = Search()
+    private var lastReceipt = 0.0, lastSound = 0.0, lastTick = 0.0, away = 0.0
+    private var monitor: NWPathMonitor?, path: NWPath?
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
 
     /// What the sending thread needs, behind a lock.
@@ -34,6 +41,7 @@ final class Link {
         let parameters = NWParameters.udp
         parameters.serviceClass = .interactiveVoice         // goes first in the Wi-Fi
         parameters.prohibitedInterfaceTypes = [.cellular]
+        (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4      // the PC listens there only
         return parameters
     }
 
@@ -41,9 +49,12 @@ final class Link {
         queue.async {
             self.close()
             self.pairing = pairing
-            self.tries = 0
+            self.search = Search()
+            self.away = 0
+            self.lastTick = Self.now()
             self.state = .searching
             self.look()
+            self.watchNetwork()
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now(), repeating: 0.25, leeway: .milliseconds(50))
             timer.setEventHandler { [weak self] in self?.tick() }
@@ -59,6 +70,8 @@ final class Link {
             last()
             self.timer?.cancel()
             self.timer = nil
+            self.monitor?.cancel()
+            self.monitor = nil
             self.state = .off
             // The goodbye needs a moment to leave the iPhone.
             let old = self.connection
@@ -77,9 +90,27 @@ final class Link {
     private func close() {
         timer?.cancel()
         timer = nil
+        monitor?.cancel()
+        monitor = nil
         connection?.cancel()
         connection = nil
         locked { session = nil; ready = nil }
+    }
+
+    /// Back in the Wi-Fi, or in another one: a good moment to ask at once instead of waiting for the next turn.
+    private func watchNetwork() {
+        let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.cellular])
+        path = nil
+        monitor.pathUpdateHandler = { [weak self, weak monitor] new in
+            guard let self, let monitor, monitor === self.monitor else { return }
+            let changed = self.path != nil && self.path != new
+            self.path = new
+            guard changed, new.status == .satisfied, self.locked({ self.session == nil }) else { return }
+            self.search = Search()
+            self.look()
+        }
+        self.monitor = monitor
+        monitor.start(queue: queue)
     }
 
     /// Begins to look for the PC with a new request.
@@ -88,35 +119,45 @@ final class Link {
         nextHello = 0
         connection?.cancel()
         connection = nil
+        place = nil
         locked { session = nil; ready = nil; pcTime = 0 }
     }
 
     private func tick() {
         guard let pairing else { return }
         let now = Self.now()
+        // Counted in small steps, so time in which iOS had stopped the app doesn't count.
+        away += min(now - lastTick, 1)
+        lastTick = now
+        if away >= Self.patience {
+            away = 0
+            gaveUp?()
+            return
+        }
         if locked({ session != nil }) {
             if now - lastReceipt < 2 { return }
             state = .searching              // the PC went quiet
-            tries = 0
+            search = Search()
             look()
         }
         guard now >= nextHello else { return }
-        // Usually the PC is where it was. After three tries, look at its other ports in between.
-        if connection == nil || tries % 3 == 0 {
-            let others = Wire.ports.filter { $0 != pairing.port }
-            let turn = tries / 3
-            open(pairing.host, turn % 2 == 0 ? pairing.port : others[turn / 2 % others.count])
-        }
-        tries += 1
-        nextHello = now + (tries < 10 ? 0.5 : 2)
+        let next = search.next(usual: pairing.port)
+        if connection == nil || next.place != place { open(next.place, pairing) }
+        nextHello = now + next.wait
         let about = report()
         connection?.send(content: Wire.hello(pairing, random: random, nonce: Wire.random(12), state: about.state, battery: about.battery), completion: .idempotent)
     }
 
-    private func open(_ host: String, _ port: UInt16) {
+    private func open(_ place: Search.Place, _ pairing: Wire.Pairing) {
         connection?.cancel()
-        self.port = port
-        let new = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: Self.parameters())
+        self.place = place
+        func at(_ port: UInt16) -> NWEndpoint { .hostPort(host: NWEndpoint.Host(pairing.host), port: NWEndpoint.Port(rawValue: port)!) }
+        let target: NWEndpoint = switch place {
+            case .usual: at(pairing.port)
+            case .port(let other): at(other)
+            case .name: .service(name: Wire.name(for: pairing.key), type: Wire.service, domain: "local.", interface: nil)
+        }
+        let new = NWConnection(to: target, using: Self.parameters())
         connection = new
         new.stateUpdateHandler = { [weak self, weak new] now in
             guard let self, let new, new === self.connection else { return }
@@ -127,6 +168,7 @@ final class Link {
             case .waiting, .failed:
                 self.locked { self.ready = nil }
                 if new.currentPath?.unsatisfiedReason == .localNetworkDenied { self.state = .notAllowed }
+                if case .failed = now { self.connection = nil }         // a new one at the next request
             default:
                 self.locked { self.ready = nil }
             }
@@ -150,27 +192,33 @@ final class Link {
             guard locked({ session == nil }), let new = Wire.session(from: packet, pairing, random: random) else { return }
             lastReceipt = Self.now()
             locked { session = new; soundSent = 0; soundReceived = 0 }
-            if port != pairing.port {
-                pairing.port = port
+            // Only the PC itself can have given this answer, so where it came from is worth remembering.
+            if case .hostPort(.ipv4(let address), let port)? = connection?.currentPath?.remoteEndpoint {
+                pairing.host = address.rawValue.map { String($0) }.joined(separator: ".")
+                pairing.port = port.rawValue
+            }
+            if pairing != self.pairing {
                 self.pairing = pairing
                 moved?(pairing)
             }
         case .received:
             let now = Self.now()
-            let genuine: Bool = locked {
-                guard let receipt = session?.receipt(packet) else { return false }
+            let news: Bool? = locked {
+                guard let receipt = session?.receipt(packet) else { return nil }
                 pcTime = receipt.pcTime
                 pcTimeAt = now
-                soundReceived = receipt.count
-                return true
+                defer { soundReceived = receipt.count }
+                return receipt.count != soundReceived
             }
-            guard genuine else { return }
+            guard let news else { return }          // not genuine
             lastReceipt = now
-            tries = 0
-            state = .active
+            away = 0
+            search = Search()
+            if news { lastSound = now }
+            state = now - lastSound < 1 ? .active : .connected
         case .refused:
             // Anyone could send this, so it is only shown. The search goes on.
-            if state != .active, let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { state = .refused(why) }
+            if state != .active, state != .connected, let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { state = .refused(why) }
         default: break
         }
     }

@@ -32,6 +32,13 @@ Keys for this session, with salt = phone random + PC random: `HKDF(K, salt, "to 
 A repeated Hello with the same random gets the same answer. An earlier session continues until the first valid packet of
 the new one arrives.
 
+## Finding the PC again
+
+The phone remembers the address from the last Welcome. For the time after a change of address, the PC announces the service
+`_phonemic._udp` on the local network (Bonjour) with its port. The name of the service is the first 8 bytes of
+`HKDF(K, "", "find")` as hexadecimal digits, so it says nothing to others. The announcement only tells where to send the
+Hello; whether it is the right PC is proven by the Welcome.
+
 ## Sound
 
 Both kinds start with session 4 and number 8, counting from 1 in each direction. The nonce is four zero bytes and the
@@ -41,6 +48,9 @@ number. Authenticated: bytes 0–15.
 |---|---|---|
 | 5 Sound | phone | position 8 of the first sample, age 4 of the newest sample when sent (µs), PC time 4 from the last kind 6 (0 = none), time 4 since that arrived (µs), state 1, battery 1 (0–100, 255 = unknown), samples (may be none) |
 | 6 Received | PC | PC time 4 (µs, never 0), newest number 8, count 4 of packets with sound. About ten per second |
+
+The phone shows the microphone as active only while that count grows. After two seconds without a kind 6 it starts over with
+a new Hello.
 
 State bits: 1 = iPhone Mic Mode is on, 2 = the microphone is interrupted, 4 = stopped by the user.
 The PC drops packets that are repeated, older than the 64 newest, or not genuine.

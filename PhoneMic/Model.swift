@@ -73,15 +73,23 @@ final class Model: ObservableObject {
     private let sender: Sender
     private var attempt: PairingAttempt?
     private var timer: Timer?
+    private var awake = UIBackgroundTaskIdentifier.invalid
+    private var stopNote: String?
 
     init() {
         sender = Sender(microphone, link)
         let sender = self.sender
         link.report = { sender.about }
-        microphone.changed = { [weak self] new in Task { @MainActor [weak self] in self?.microphoneState = new; self?.tellState() } }
-        link.changed = { [weak self] new in Task { @MainActor [weak self] in self?.linkState = new } }
-        link.moved = { [weak self] new in Task { @MainActor [weak self] in self?.pairing = new; Store.save(new) } }
+        microphone.changed = { [weak self] new in Self.onMain { [weak self] in self?.microphoneChanged(new) } }
+        link.changed = { [weak self] new in Self.onMain { [weak self] in self?.linkState = new } }
+        link.moved = { [weak self] new in Self.onMain { [weak self] in self?.pairing = new; Store.save(new) } }
+        link.gaveUp = { [weak self] in Self.onMain { [weak self] in self?.gaveUp() } }
         UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    /// Unlike tasks, this keeps the order.
+    nonisolated private static func onMain(_ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
     }
 
     // MARK: Start and Stop
@@ -89,6 +97,8 @@ final class Model: ObservableObject {
     func start() {
         guard let pairing, !running else { return }
         running = true
+        stopNote = nil
+        Alerts.clear()
         Task {
             guard await AVAudioApplication.requestRecordPermission() else {
                 running = false
@@ -96,6 +106,7 @@ final class Model: ObservableObject {
                 return
             }
             guard running else { return }       // stopped while iOS was asking
+            Alerts.ask()
             tellState()
             look()
             microphone.start(voice: micMode)
@@ -121,9 +132,51 @@ final class Model: ObservableObject {
         }
         microphone.stop()
         details = ""
+        Alerts.clear()
+        rest()
     }
 
-    private func tellState() { sender.set(state: (micMode ? Wire.micModeOn : 0) | (microphoneState == .interrupted ? Wire.interrupted : 0)) }
+    // MARK: Staying alive
+
+    private func microphoneChanged(_ new: Microphone.State) {
+        microphoneState = new
+        tellState()
+        guard running else { return }
+        switch new {
+        case .interrupted:
+            stayAwake()
+            Alerts.show(.paused, after: 60)
+        case .blocked: Alerts.show(.blocked)
+        case .on:
+            Alerts.clear()
+            rest()
+        default: break
+        }
+    }
+
+    /// Without a running microphone iOS soon stops the app. This gives it about half a minute, enough for Siri.
+    private func stayAwake() {
+        guard awake == .invalid else { return }
+        awake = UIApplication.shared.beginBackgroundTask(withName: "Interruption") { [weak self] in MainActor.assumeIsolated { self?.rest() } }
+    }
+
+    private func rest() {
+        guard awake != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(awake)
+        awake = .invalid
+    }
+
+    private func gaveUp() {
+        guard running else { return }
+        stop()
+        stopNote = "Stopped because the PC could not be reached for 10 minutes."
+        Alerts.show(.stopped)
+    }
+
+    private func tellState() {
+        let silent = microphoneState != .on && microphoneState != .off
+        sender.set(state: (micMode ? Wire.micModeOn : 0) | (silent ? Wire.interrupted : 0))
+    }
 
     /// Once a second: the battery for the PC, and the figures while someone is looking.
     private func look() {
@@ -184,7 +237,7 @@ final class Model: ObservableObject {
         if pairingNow { return "Pairing…" }
         guard running else { return pairing == nil ? "Not Paired" : "Ready" }
         switch microphoneState {
-        case .interrupted: return "Microphone Interrupted"
+        case .interrupted, .blocked: return "Microphone Interrupted"
         case .failed: return "Microphone Unavailable"
         default: break
         }
@@ -198,14 +251,16 @@ final class Model: ObservableObject {
     var subtitle: String {
         if pairingNow { return "Contacting the PC." }
         guard let pairing else { return "Scan the code shown in PhoneMic on the PC." }
-        guard running else { return "Paired with \(pairing.pcName)." }
+        guard running else { return stopNote ?? "Paired with \(pairing.pcName)." }
         switch microphoneState {
         case .interrupted: return "iOS is using the microphone, for example for a call or Siri. PhoneMic continues afterwards."
+        case .blocked: return "iOS does not restart the microphone in the background. PhoneMic must be open to continue."
         case .failed(let why): return why + " Trying again."
         default: break
         }
         switch linkState {
         case .active: return "Connected to \(pairing.pcName)."
+        case .connected: return "Connected to \(pairing.pcName). Waiting for sound from the microphone."
         case .notAllowed: return Self.networkMessage
         case .refused(.otherVersion): return Self.versionMessage
         case .refused: return "\(pairing.pcName) does not recognize this iPhone. Scan a new code on the PC."

@@ -49,6 +49,16 @@ let content = Wire.open(status.part(16, status.count - 16), session.toPC, Wire.c
 let again = session.sound(position: content.number(0), age: content.number(8), pcTime: content.number(12), sincePcTime: content.number(16), state: content[20], battery: content[21], samples: UnsafeBufferPointer(start: nil, count: 0))
 check(again == status && content.number(0) == UInt64(480), "a packet with only the state is what the PC expects")
 
+check(Wire.name(for: pairing.key) == example["name"]!, "the PC is looked for under the name it announces")
+
+// Looking for the PC
+var search = Search(), places: [Search.Place] = [], waits: [Double] = []
+for _ in 0..<200 { let next = search.next(usual: 8473); places.append(next.place); waits.append(next.wait) }
+check(places[0] == .usual && places.prefix(9).contains(.name), "the usual address first, then the announced name")
+check(Wire.ports.allSatisfy { $0 == 8473 || places.contains(.port($0)) } && !places.contains(.port(8473)), "every other port gets its turn")
+check(waits.prefix(9).reduce(0, +) < 5 && zip(waits, waits.dropFirst()).allSatisfy { $0 <= $1 } && waits.last! <= 3, "requests get rarer, but never far apart")
+check((0..<190).allSatisfy { places[$0..<($0 + 9)].contains(.usual) && places[$0..<($0 + 9)].contains(.name) }, "address and name are never left out for long")
+
 // The buffer between the microphone and the sending thread
 let ring = PMRingCreate()
 var out = [Int16](repeating: 0, count: 480), position: UInt64 = 0, newestAt: UInt64 = 0, right = true, next = 0, taken = 0
