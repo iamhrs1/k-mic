@@ -8,12 +8,16 @@ final class Microphone {
 
     /// Called on any thread.
     var changed: ((State) -> Void)?
+    /// The microphone should be free again but doesn't start at once. Now the app needs time from iOS. Called on any thread.
+    var struggling: (() -> Void)?
 
     private let unit = PMMicCreate()
     private let queue = DispatchQueue(label: "microphone", qos: .userInitiated)     // everything below belongs to it
     private var wanted = false, voice = true
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
-    private var attempt = 0, failures = 0, over = true         // over: iOS has not reported an interruption that still goes on
+    private var attempt = 0, over = true                        // over: iOS has not reported an interruption that still goes on
+    private var hope: Double?, told = false                     // since when the microphone should be free again
+    private var failures = 0, lastCode = 0
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -21,9 +25,12 @@ final class Microphone {
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
                 let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+                let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+                Diary.note(began ? "Interruption began" + (reason.map { ", reason \($0)" } ?? "") : "Interruption ended")
                 self?.queue.async { if began { self?.interrupted() } else { self?.continueAfter() } }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+                Diary.note("iOS restarted its sound system")
                 self?.queue.async { self?.continueAfter() }
             },
             // iOS doesn't always say when an interruption is over. Opening the app is a good moment to look.
@@ -52,22 +59,32 @@ final class Microphone {
     }
 
     /// No sound has come for a while although nothing was reported.
-    func revive() { queue.async { if self.state == .on { self.restart() } } }
+    func revive() { queue.async { if self.state == .on { Diary.note("No sound from the microphone"); self.continueAfter() } } }
 
     private func interrupted() {
         guard wanted else { return }
         attempt += 1
         PMMicStop(unit)
         over = false
+        hope = nil
         failures = 0
+        lastCode = 0
         state = .interrupted
         again()
     }
 
     private func continueAfter() {
         over = true
-        failures = 0
+        expect()
         restart()
+    }
+
+    /// From now on the microphone should be free, so it is worth trying often.
+    private func expect() {
+        hope = Self.now()
+        told = false
+        failures = 0
+        lastCode = 0
     }
 
     private func restart() {
@@ -76,22 +93,43 @@ final class Microphone {
         PMMicStop(unit)
         do {
             try open()
+            if state != .on || failures > 0 { Diary.note("Microphone on" + (failures > 0 ? " after \(failures) failed tries" : "")) }
             over = true
+            hope = nil
             failures = 0
             state = .on
         } catch {
             failures += 1
             let code = (error as NSError).code, notInBackground = 0x21726563        // "!rec", AVAudioSession.ErrorCode.cannotStartRecording
-            if over, code == notInBackground || (state == .interrupted && failures >= 3) { state = .blocked }
-            else if state != .interrupted, state != .blocked { state = .failed("The microphone could not be started (\(code)).") }
+            if code != lastCode { Diary.note("Microphone refused: \(Diary.name(code))" + (over ? "" : ", interruption not over")) }
+            lastCode = code
+            let hoping = hope.map { Self.now() - $0 }
+            if over, let hoping, hoping >= 4, state == .interrupted || code == notInBackground { state = .blocked }
+            else if state != .interrupted, state != .blocked { state = .failed("The microphone could not be started (\(Diary.name(code))).") }
+            if hoping != nil, !told { told = true; struggling?() }
             again()
         }
     }
 
+    /// Often at first, because iOS may leave only a few seconds, then less and less often.
     private func again() {
-        let now = attempt
-        queue.asyncAfter(deadline: .now() + (failures < 10 ? 3 : 10)) { if self.attempt == now { self.restart() } }
+        let now = attempt, hoping = hope.map { Self.now() - $0 } ?? 30
+        let pause = hoping < 5 ? 0.25 : hoping < 30 ? 1 : hoping < 90 ? 3 : 10
+        let due = Self.now() + pause
+        queue.asyncAfter(deadline: .now() + pause) {
+            guard self.attempt == now else { return }
+            // Much too late means that iOS had put the app to sleep. It wakes it when the call is over, but only for a moment.
+            let late = Self.now() - due
+            if late > 2 {
+                Diary.note("Woken after \(Int(late)) s asleep")
+                self.expect()
+            }
+            self.restart()
+        }
     }
+
+    /// In seconds. Goes on while the iPhone sleeps.
+    private static func now() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
 
     private func open() throws {
         let session = AVAudioSession.sharedInstance()

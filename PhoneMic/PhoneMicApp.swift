@@ -13,6 +13,7 @@ struct PhoneMicApp: App {
 struct MainView: View {
     @EnvironmentObject private var model: Model
     @State private var scanning = false
+    @State private var reading = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,9 +56,12 @@ struct MainView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(model.running ? .red : .blue)
                 .disabled(model.pairing == nil || model.pairingNow)
-                Button(model.pairing == nil ? "Scan Code" : "Scan New Code") { scanning = true }
-                    .frame(minHeight: 44)
-                    .disabled(model.pairingNow)
+                HStack(spacing: 32) {
+                    Button(model.pairing == nil ? "Scan Code" : "Scan New Code") { scanning = true }
+                        .disabled(model.pairingNow)
+                    Button("Log") { reading = true }
+                }
+                .frame(minHeight: 44)
             }
             .controlSize(.large)
         }
@@ -69,6 +73,7 @@ struct MainView: View {
                 model.scanned(code)
             }
         }
+        .sheet(isPresented: $reading) { DiarySheet() }
         .alert("k-mic", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }

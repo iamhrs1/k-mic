@@ -81,7 +81,8 @@ final class Model: ObservableObject {
         let sender = self.sender
         link.report = { sender.about }
         microphone.changed = { [weak self] new in Self.onMain { [weak self] in self?.microphoneChanged(new) } }
-        link.changed = { [weak self] new in Self.onMain { [weak self] in self?.linkState = new } }
+        microphone.struggling = { [weak self] in Self.onMain { [weak self] in self?.microphoneStruggles() } }
+        link.changed = { [weak self] new in Self.onMain { [weak self] in self?.linkChanged(new) } }
         link.moved = { [weak self] new in Self.onMain { [weak self] in self?.pairing = new; Store.save(new) } }
         link.gaveUp = { [weak self] in Self.onMain { [weak self] in self?.gaveUp() } }
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -98,6 +99,7 @@ final class Model: ObservableObject {
         guard let pairing, !running else { return }
         running = true
         stopNote = nil
+        Diary.note("Start")
         Alerts.clear()
         Task {
             guard await AVAudioApplication.requestRecordPermission() else {
@@ -122,6 +124,7 @@ final class Model: ObservableObject {
     func stop() {
         guard running else { return }
         running = false
+        Diary.note("Stop")
         timer?.invalidate()
         timer = nil
         sender.stop()
@@ -146,7 +149,6 @@ final class Model: ObservableObject {
         case .interrupted:
             stayAwake()
             Alerts.show(.paused, after: 60)
-        case .blocked: Alerts.show(.blocked)
         case .on:
             Alerts.clear()
             rest()
@@ -154,10 +156,32 @@ final class Model: ObservableObject {
         }
     }
 
-    /// Without a running microphone iOS soon stops the app. This gives it about half a minute, enough for Siri.
+    /// The interruption is over, but the microphone doesn't start yet. iOS may be about to put the app to sleep again, so the
+    /// notification is set up in advance: it comes even then, and is taken back when the microphone runs.
+    private func microphoneStruggles() {
+        guard running else { return }
+        stayAwake()
+        Alerts.show(.blocked, after: 8)
+    }
+
+    private func linkChanged(_ new: Link.State) {
+        func reached(_ state: Link.State) -> Bool { state == .active || state == .connected }
+        if reached(new) != reached(linkState) { Diary.note(reached(new) ? "PC reached" : "PC not reached") }
+        linkState = new
+    }
+
+    /// Without a running microphone iOS soon puts the app to sleep. This gives it about half a minute, each time it is asked for.
     private func stayAwake() {
-        guard awake == .invalid else { return }
-        awake = UIApplication.shared.beginBackgroundTask(withName: "Interruption") { [weak self] in MainActor.assumeIsolated { self?.rest() } }
+        let old = awake
+        awake = UIApplication.shared.beginBackgroundTask(withName: "Interruption") { [weak self] in
+            MainActor.assumeIsolated {
+                Diary.note("iOS ends the time in the background")
+                self?.rest()
+            }
+        }
+        if old != .invalid { UIApplication.shared.endBackgroundTask(old) }
+        let left = UIApplication.shared.backgroundTimeRemaining
+        Diary.note(awake == .invalid ? "iOS gives no time in the background" : left < 1000 ? "\(Int(left)) s left in the background" : "App is open")
     }
 
     private func rest() {
