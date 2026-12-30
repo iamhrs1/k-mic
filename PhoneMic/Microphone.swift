@@ -14,6 +14,8 @@ final class Microphone {
     private let unit = PMMicCreate()
     private let queue = DispatchQueue(label: "microphone", qos: .userInitiated)     // everything below belongs to it
     private var wanted = false, voice = true, source: String?
+    private var port: AVAudioSessionPortDescription?, known: [AVAudioSessionDataSourceDescription] = []     // see learn()
+    private var toChoose = true                                 // the choice of microphone still has to be passed on to iOS
     private var state = State.off { didSet { if state != oldValue { changed?(state) } } }
     private var attempt = 0, over = true                        // over: iOS has not reported an interruption that still goes on
     private var onSince = 0.0                                   // when the microphone was last started
@@ -32,7 +34,7 @@ final class Microphone {
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
                 Diary.note("iOS restarted its sound system")
-                self?.queue.async { self?.continueAfter() }
+                self?.queue.async { self?.toChoose = true; self?.continueAfter() }
             },
             // iOS doesn't always say when an interruption is over. Opening the app is a good moment to look.
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
@@ -47,6 +49,7 @@ final class Microphone {
             self.wanted = true
             self.voice = voice
             self.source = source
+            self.toChoose = true
             self.continueAfter()
         }
     }
@@ -106,9 +109,10 @@ final class Microphone {
         guard wanted else { return }
         attempt += 1
         PMMicStop(unit)
+        let choosing = toChoose
         do {
             try open()
-            if state != .on || failures > 0 { Diary.note("Microphone on" + (failures > 0 ? " after \(failures) failed tries" : "") + (source == nil ? "" : ", " + Self.current)) }
+            if state != .on || failures > 0 || choosing { Diary.note("Microphone on" + (failures > 0 ? " after \(failures) failed tries" : "") + (source.map { ", \($0) chosen, in use: \(Self.current)" } ?? "")) }
             over = true
             hope = nil
             failures = 0
@@ -172,16 +176,34 @@ final class Microphone {
 
     private static func own(_ session: AVAudioSession) -> AVAudioSessionPortDescription? { session.availableInputs?.first { $0.portType == .builtInMic } }
 
-    /// The chosen microphone, or iOS' own choice. A refusal doesn't matter: then iOS chooses.
+    /// iOS names its microphones only while voice processing isn't running, so they are looked up before and remembered.
+    private func learn(_ session: AVAudioSession) -> Bool {
+        guard let port = Self.own(session), let found = port.dataSources, !found.isEmpty else { return false }
+        self.port = port
+        known = found
+        return true
+    }
+
+    /// Passes the choice on to iOS, which then keeps it: once after each change, while the app is open. Later, for example after
+    /// a call, nothing may get in the way of starting again. A refusal doesn't matter: then iOS chooses.
     private func choose(_ session: AVAudioSession) {
-        let port = Self.own(session)
-        if let source, let port, let wanted = port.dataSources?.first(where: { Self.id($0) == source }) {
-            try? session.setPreferredInput(port)
-            try? port.setPreferredDataSource(wanted)
-        } else if session.preferredInput != nil {
-            try? port?.setPreferredDataSource(nil)
-            try? session.setPreferredInput(nil)
+        let fresh = learn(session)
+        guard toChoose, over else { return }                    // not during a call
+        toChoose = false
+        guard source != nil || session.preferredInput != nil else { return }
+        if !fresh {
+            try? session.setActive(false)
+            _ = learn(session)
         }
+        do {
+            if let source, let port, let wanted = known.first(where: { Self.id($0) == source }) {
+                try session.setPreferredInput(port)
+                try port.setPreferredDataSource(wanted)
+            } else {
+                try port?.setPreferredDataSource(nil)
+                try session.setPreferredInput(nil)
+            }
+        } catch { Diary.note("Choice of microphone refused: \(Diary.name((error as NSError).code))") }
     }
 
     private static var current: String { AVAudioSession.sharedInstance().inputDataSource?.dataSourceName ?? "chosen by iOS" }
@@ -191,7 +213,8 @@ final class Microphone {
         queue.async {
             let session = AVAudioSession.sharedInstance()
             if session.category != .playAndRecord { try? Self.prepare(session, self.voice) }        // otherwise iOS reports none
-            found((Self.own(session)?.dataSources ?? []).map {
+            _ = self.learn(session)
+            found(self.known.map {
                 let note: String? = switch $0.orientation {
                     case .bottom?: "Beside the charging port"
                     case .front?: "Above the display"
