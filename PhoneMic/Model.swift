@@ -102,7 +102,7 @@ final class Model: ObservableObject {
         Task {
             guard await AVAudioApplication.requestRecordPermission() else {
                 running = false
-                message = "PhoneMic needs access to the microphone. Allow it in Settings > Privacy & Security > Microphone."
+                message = "k-mic needs access to the microphone. Allow it in Settings > Privacy & Security > Microphone."
                 return
             }
             guard running else { return }       // stopped while iOS was asking
@@ -203,7 +203,7 @@ final class Model: ObservableObject {
 
     func scanned(_ code: String) {
         guard let invitation = Wire.Invitation(code: code) else {
-            message = "This is not a PhoneMic code. Scan the code shown in PhoneMic on the PC."
+            message = "This is not a k-mic code. Scan the code shown in k-mic on the PC."
             return
         }
         stop()
@@ -228,7 +228,7 @@ final class Model: ObservableObject {
         }
     }
 
-    static let networkMessage = "PhoneMic needs access to the local network. Allow it in Settings > Privacy & Security > Local Network."
+    static let networkMessage = "k-mic needs access to the local network. Allow it in Settings > Privacy & Security > Local Network."
     static let versionMessage = "The app and the PC program have different versions. Install the matching versions."
 
     // MARK: For the screen
@@ -250,11 +250,11 @@ final class Model: ObservableObject {
 
     var subtitle: String {
         if pairingNow { return "Contacting the PC." }
-        guard let pairing else { return "Scan the code shown in PhoneMic on the PC." }
+        guard let pairing else { return "Scan the code shown in k-mic on the PC." }
         guard running else { return stopNote ?? "Paired with \(pairing.pcName)." }
         switch microphoneState {
-        case .interrupted: return "iOS is using the microphone, for example for a call or Siri. PhoneMic continues afterwards."
-        case .blocked: return "iOS does not restart the microphone in the background. PhoneMic must be open to continue."
+        case .interrupted: return "iOS is using the microphone, for example for a call or Siri. k-mic continues afterwards."
+        case .blocked: return "iOS does not restart the microphone in the background. k-mic must be open to continue."
         case .failed(let why): return why + " Trying again."
         default: break
         }
@@ -264,7 +264,7 @@ final class Model: ObservableObject {
         case .notAllowed: return Self.networkMessage
         case .refused(.otherVersion): return Self.versionMessage
         case .refused: return "\(pairing.pcName) does not recognize this iPhone. Scan a new code on the PC."
-        default: return "Looking for \(pairing.pcName). PhoneMic must be open on the PC."
+        default: return "Looking for \(pairing.pcName). k-mic must be open on the PC."
         }
     }
 }

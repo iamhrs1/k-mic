@@ -2,15 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>k-mic</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>PhoneMic sends the sound of the microphone to your PC.</string>
+	<string>k-mic sends the sound of the microphone to your PC.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>PhoneMic uses the camera to scan the pairing code on your PC.</string>
+	<string>k-mic uses the camera to scan the pairing code on your PC.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>PhoneMic connects to your PC over the local network.</string>
+	<string>k-mic connects to your PC over the local network.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_phonemic._udp</string>
+		<string>_k-mic._udp</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

@@ -35,7 +35,7 @@ the new one arrives.
 ## Finding the PC again
 
 The phone remembers the address from the last Welcome. For the time after a change of address, the PC announces the service
-`_phonemic._udp` on the local network (Bonjour) with its port. The name of the service is the first 8 bytes of
+`_k-mic._udp` on the local network (Bonjour) with its port. The name of the service is the first 8 bytes of
 `HKDF(K, "", "find")` as hexadecimal digits, so it says nothing to others. The announcement only tells where to send the
 Hello; whether it is the right PC is proven by the Welcome.
 

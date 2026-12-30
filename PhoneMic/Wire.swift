@@ -46,7 +46,7 @@ enum Wire {
     static func name(for key: Data) -> String {
         derive(key, Data(), "find", 8).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
     }
-    static let service = "_phonemic._udp"
+    static let service = "_k-mic._udp"
 
     // MARK: Pairing
 

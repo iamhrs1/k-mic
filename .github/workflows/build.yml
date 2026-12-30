@@ -68,18 +68,18 @@ jobs:
           test -f "$app/PhoneMic"
           lipo -archs "$app/PhoneMic" | grep -qw arm64
           plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q audio
-          plutil -extract NSBonjourServices xml1 -o - "$app/Info.plist" | grep -q _phonemic._udp
-          for text in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription CFBundleIdentifier; do
+          plutil -extract NSBonjourServices xml1 -o - "$app/Info.plist" | grep -q _k-mic._udp
+          for text in CFBundleDisplayName NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription CFBundleIdentifier; do
             plutil -extract "$text" raw "$app/Info.plist"
           done
           mkdir -p build/ipa/Payload
           cp -R "$app" build/ipa/Payload/
-          (cd build/ipa && zip -qry ../PhoneMic-unsigned.ipa Payload)
-          ls -l build/PhoneMic-unsigned.ipa
+          (cd build/ipa && zip -qry ../k-mic-unsigned.ipa Payload)
+          ls -l build/k-mic-unsigned.ipa
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/PhoneMic-unsigned.ipa
+          path: build/k-mic-unsigned.ipa
           archive: false
           if-no-files-found: error
           retention-days: 30

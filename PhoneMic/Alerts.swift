@@ -13,11 +13,11 @@ enum Alerts {
         case .paused:
             // Set up in advance: during a call iOS may stop the app altogether. Without a sound, as the call may still go on.
             content.title = "Microphone Interrupted"
-            content.body = "If PhoneMic does not continue by itself, open the app."
+            content.body = "If k-mic does not continue by itself, open the app."
             content.interruptionLevel = .passive
         case .blocked:
             content.title = "Microphone Interrupted"
-            content.body = "Open PhoneMic to continue."
+            content.body = "Open k-mic to continue."
             content.sound = .default
         case .stopped:
             content.title = "Microphone Stopped"

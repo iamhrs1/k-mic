@@ -69,7 +69,7 @@ struct MainView: View {
                 model.scanned(code)
             }
         }
-        .alert("PhoneMic", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+        .alert("k-mic", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
     }
