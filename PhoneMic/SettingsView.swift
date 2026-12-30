@@ -63,7 +63,7 @@ struct SettingsView: View {
                     Text(model.sourceName)
                     Image(systemName: "chevron.up.chevron.down").imageScale(.small)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
             }
             .menuOrder(.fixed)
             .accessibilityLabel("Microphone")
