@@ -1,11 +1,11 @@
 # Takes pictures of all screens in the simulator, with made-up names, to compare them with the design.
-# The pictures are at the end of the run's summary as text (base64), so they can be read without a sign-in.
+# They are also written into the run's notes as text (base64), because files and logs need a sign-in.
 name: Screens
 
 on:
   push:
     branches: [main]
-    paths: ['PhoneMic/*View.swift', 'PhoneMic/PhoneMicApp.swift', 'PhoneMic/Assets.xcassets/**', '.github/workflows/screens.yml']
+    paths: ['PhoneMic/*View.swift', 'PhoneMic/PhoneMicApp.swift', '.github/workflows/screens.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,8 +17,14 @@ concurrency:
 
 jobs:
   screens:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, normal: active settings pair lost interrupted inactive, large: active }
+          - { part: 2, normal: camera version silent microphoneOff networkOff connecting unknown, large: settings version }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,21 +49,27 @@ jobs:
           shot() {
             xcrun simctl terminate "$device" app.phonemic.ios 2>/dev/null || true
             xcrun simctl launch "$device" app.phonemic.ios -screen "$1" >/dev/null
-            sleep "${3:-5}"
+            sleep "${3:-4}"
             xcrun simctl io "$device" screenshot "build/shots/$2.png" 2>/dev/null
-            sips -Z 844 -s format jpeg -s formatOptions 60 "build/shots/$2.png" --out "build/shots/$2.jpg" >/dev/null
+            sips -Z 720 -s format jpeg -s formatOptions 45 "build/shots/$2.png" --out "build/shots/$2.jpg" >/dev/null
           }
-          shot active warmup 25
-          for s in active connecting lost inactive interrupted silent microphoneOff networkOff unknown version settings pair camera; do shot $s $s; done
-          xcrun simctl ui "$device" content_size accessibility-extra-large
-          for s in active version settings camera; do shot $s large-$s; done
+          shot active warmup 15
           rm build/shots/warmup.*
-          for f in build/shots/*.jpg; do echo "shot:$(basename "$f" .jpg):$(base64 < "$f" | tr -d '\n'):end"; done > build/shots.txt
-          ls -l build/shots.txt
-          { echo '```'; cat build/shots.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for s in ${{ matrix.normal }}; do shot $s $s; echo $s >> build/order; done
+          xcrun simctl ui "$device" content_size accessibility-extra-large
+          for s in ${{ matrix.large }}; do shot $s large-$s; echo large-$s >> build/order; done
+          while read -r s; do base64 < build/shots/$s.jpg | tr -d '\n' | fold -w 3800 | awk -v s=$s '{print "shot " s " " NR " " $0 " end"}'; done < build/order > build/lines.txt
+          wc -l build/lines.txt
+
+      # GitHub shows ten notes for each step.
+      - run: sed -n '1,10s/^/::notice::/p' build/lines.txt
+      - run: sed -n '11,20s/^/::notice::/p' build/lines.txt
+      - run: sed -n '21,30s/^/::notice::/p' build/lines.txt
+      - run: sed -n '31,40s/^/::notice::/p' build/lines.txt
+      - run: sed -n '41,50s/^/::notice::/p' build/lines.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: screens
+          name: screens-${{ matrix.part }}
           path: build/shots/*.png
           retention-days: 7
