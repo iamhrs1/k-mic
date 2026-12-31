@@ -56,7 +56,7 @@ jobs:
           }
           shot active warmup 15
           rm build/shots/warmup.*
-          for s in ${{ matrix.normal }}; do shot $s $s; echo $s >> build/order; done
+          for s in ${{ matrix.normal }}; do shot $s $s 7; echo $s >> build/order; done
           xcrun simctl ui "$device" content_size accessibility-extra-large
           for s in ${{ matrix.large }}; do shot $s large-$s; echo large-$s >> build/order; done
           while read -r s; do base64 < build/shots/$s.jpg | tr -d '\n' | fold -w 3800 | awk -v s=$s '{print "shot " s " " NR " " $0 " end"}'; done < build/order > build/lines.txt

@@ -70,7 +70,7 @@ struct CodeView: View {
                                 HStack {
                                     Text(name).foregroundStyle(Color.primary)
                                     Spacer()
-                                    Image(systemName: "chevron.forward").imageScale(.small).foregroundStyle(.tertiary).accessibilityHidden(true)
+                                    Image(systemName: "chevron.forward").imageScale(.small).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
                                 }
                             }
                         }
@@ -82,7 +82,7 @@ struct CodeView: View {
                     Button("Enter Address…") { asking = true }
                 } footer: {
                     Text(badAddress ? "This is not an address in your network. It looks like 192.168.1.20." : "If your PC is not listed. The address is shown above the QR code.")
-                        .foregroundStyle(badAddress ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(badAddress ? Color.orange : Color(uiColor: .secondaryLabel))       // .secondary would be dimmed twice here
                 }
             }
             .scrollContentBackground(.hidden)
