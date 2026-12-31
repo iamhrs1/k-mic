@@ -166,12 +166,12 @@ check(until { pc.network > left + 50 } && news.all == ["cable", "network"], "lin
 pc.plug(answers: true)
 let earlier = pc.cable
 check(until { pc.cable > earlier + 50 }, "link: plugged in again, it uses the cable again")
-let over = pc.network, stuckSince = Date()
+let networkBefore = pc.network, stuckSince = Date()
 pc.stuck = true
-check(until { pc.network > over } && Date().timeIntervalSince(stuckSince) < 1.9, "link: nothing arrives over the cable, so it goes back to the network soon (\(Int(Date().timeIntervalSince(stuckSince) * 1000)) ms)")
-let again = pc.cable
+check(until { pc.network > networkBefore } && Date().timeIntervalSince(stuckSince) < 1.9, "link: nothing arrives over the cable, so it goes back to the network soon (\(Int(Date().timeIntervalSince(stuckSince) * 1000)) ms)")
+let cableBefore = pc.cable
 pc.stuck = false
-check(until { pc.cable > again + 50 }, "link: and to the cable as soon as it works again")
+check(until { pc.cable > cableBefore + 50 }, "link: and to the cable as soon as it works again")
 pc.goodbye = false
 going = false
 link.stop { for _ in 0..<3 { link.send(position: 0, age: 0, state: Wire.stopped, battery: 80, samples: UnsafeBufferPointer(start: nil, count: 0)) } }
