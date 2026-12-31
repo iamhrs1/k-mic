@@ -9,9 +9,9 @@
 
 enum { Rate = 48000, MostFrames = 8192 };
 
-struct PMMic {
+struct KMMic {
     AudioUnit unit;
-    PMRing *ring;
+    KMRing *ring;
     dispatch_semaphore_t arrived;
     _Atomic int32_t block;
     int16_t samples[MostFrames];
@@ -19,7 +19,7 @@ struct PMMic {
 
 // Runs on the system's sound thread: no memory, no locks, no Swift.
 static OSStatus Captured(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus, UInt32 frames, AudioBufferList *unused) {
-    PMMic *mic = context;
+    KMMic *mic = context;
     if (frames > MostFrames) return kAudioUnitErr_TooManyFramesToProcess;
     AudioBufferList list;
     list.mNumberBuffers = 1;
@@ -28,8 +28,8 @@ static OSStatus Captured(void *context, AudioUnitRenderActionFlags *flags, const
     list.mBuffers[0].mData = mic->samples;
     OSStatus status = AudioUnitRender(mic->unit, flags, time, 1, frames, &list);
     if (status != noErr) return status;
-    uint64_t start = (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time() - PMHostTicks((double)frames / Rate);
-    PMRingWrite(mic->ring, mic->samples, (int32_t)frames, start + PMHostTicks((double)frames / Rate));
+    uint64_t start = (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time() - KMHostTicks((double)frames / Rate);
+    KMRingWrite(mic->ring, mic->samples, (int32_t)frames, start + KMHostTicks((double)frames / Rate));
     atomic_store_explicit(&mic->block, (int32_t)frames, memory_order_relaxed);
     dispatch_semaphore_signal(mic->arrived);
     return noErr;
@@ -42,14 +42,14 @@ static OSStatus Silence(void *context, AudioUnitRenderActionFlags *flags, const 
     return noErr;
 }
 
-PMMic *PMMicCreate(void) {
-    PMMic *mic = calloc(1, sizeof(PMMic));
-    mic->ring = PMRingCreate();
+KMMic *KMMicCreate(void) {
+    KMMic *mic = calloc(1, sizeof(KMMic));
+    mic->ring = KMRingCreate();
     mic->arrived = dispatch_semaphore_create(0);
     return mic;
 }
 
-static OSStatus Prepare(PMMic *mic, bool voice) {
+static OSStatus Prepare(KMMic *mic, bool voice) {
     AudioComponentDescription kind = {
         .componentType = kAudioUnitType_Output,
         .componentSubType = voice ? kAudioUnitSubType_VoiceProcessingIO : kAudioUnitSubType_RemoteIO,
@@ -98,14 +98,14 @@ static OSStatus Prepare(PMMic *mic, bool voice) {
     return AudioOutputUnitStart(mic->unit);
 }
 
-OSStatus PMMicStart(PMMic *mic, bool voice) {
-    PMMicStop(mic);
+OSStatus KMMicStart(KMMic *mic, bool voice) {
+    KMMicStop(mic);
     OSStatus status = Prepare(mic, voice);
-    if (status != noErr) PMMicStop(mic);
+    if (status != noErr) KMMicStop(mic);
     return status;
 }
 
-void PMMicStop(PMMic *mic) {
+void KMMicStop(KMMic *mic) {
     if (mic->unit == NULL) return;
     AudioOutputUnitStop(mic->unit);
     AudioUnitUninitialize(mic->unit);
@@ -113,16 +113,16 @@ void PMMicStop(PMMic *mic) {
     mic->unit = NULL;
 }
 
-bool PMMicWait(PMMic *mic, int32_t milliseconds) {
+bool KMMicWait(KMMic *mic, int32_t milliseconds) {
     return dispatch_semaphore_wait(mic->arrived, dispatch_time(DISPATCH_TIME_NOW, (int64_t)milliseconds * 1000000)) == 0;
 }
 
-bool PMMicRead(PMMic *mic, int16_t *samples, int32_t count, uint64_t *position, uint32_t *age) {
+bool KMMicRead(KMMic *mic, int16_t *samples, int32_t count, uint64_t *position, uint32_t *age) {
     uint64_t newestAt;
-    if (!PMRingRead(mic->ring, samples, count, position, &newestAt)) return false;
+    if (!KMRingRead(mic->ring, samples, count, position, &newestAt)) return false;
     uint64_t now = mach_absolute_time();
-    *age = now > newestAt ? (uint32_t)(PMHostSeconds(now - newestAt) * 1e6) : 0;
+    *age = now > newestAt ? (uint32_t)(KMHostSeconds(now - newestAt) * 1e6) : 0;
     return true;
 }
 
-int32_t PMMicBlock(PMMic *mic) { return atomic_load_explicit(&mic->block, memory_order_relaxed); }
+int32_t KMMicBlock(KMMic *mic) { return atomic_load_explicit(&mic->block, memory_order_relaxed); }

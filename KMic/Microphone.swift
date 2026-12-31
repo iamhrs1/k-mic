@@ -11,7 +11,7 @@ final class Microphone {
     /// The microphone should be free again but doesn't start at once. Now the app needs time from iOS. Called on any thread.
     var struggling: (() -> Void)?
 
-    private let unit = PMMicCreate()
+    private let unit = KMMicCreate()
     private let queue = DispatchQueue(label: "microphone", qos: .userInitiated)     // everything below belongs to it
     private var wanted = false, voice = true, source: String?
     private var port: AVAudioSessionPortDescription?, known: [AVAudioSessionDataSourceDescription] = []     // see learn()
@@ -36,9 +36,11 @@ final class Microphone {
                 Diary.note("iOS restarted its sound system")
                 self?.queue.async { self?.toChoose = true; self?.continueAfter() }
             },
-            // iOS doesn't always say when an interruption is over. Opening the app is a good moment to look.
+            // iOS doesn't always say when an interruption is over. Opening the app is a good moment to look. It may also still
+            // go on, as during a call. Then nothing is expected of the microphone yet, and nobody is told to open the app.
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
-                self?.queue.async { if self?.state != .on { self?.continueAfter() } }
+                self?.queue.async { guard let self, self.state != .on else { return }
+                    if self.over { self.continueAfter() } else { self.restart() } }
             }
         ]
     }
@@ -58,7 +60,7 @@ final class Microphone {
         queue.async {
             self.wanted = false
             self.attempt += 1
-            PMMicStop(self.unit)
+            KMMicStop(self.unit)
             self.state = .off
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -76,7 +78,7 @@ final class Microphone {
     private func interrupted() {
         guard wanted else { return }
         attempt += 1
-        PMMicStop(unit)
+        KMMicStop(unit)
         over = false
         hope = nil
         failures = 0
@@ -108,7 +110,7 @@ final class Microphone {
     private func restart() {
         guard wanted else { return }
         attempt += 1
-        PMMicStop(unit)
+        KMMicStop(unit)
         let choosing = toChoose
         do {
             try open()
@@ -159,7 +161,7 @@ final class Microphone {
         try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
         choose(session)
         try session.setActive(true)
-        let status = PMMicStart(unit, voice)
+        let status = KMMicStart(unit, voice)
         if status != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
@@ -223,13 +225,13 @@ final class Microphone {
 
     // MARK: For the sending thread
 
-    func wait(milliseconds: Int32) -> Bool { PMMicWait(unit, milliseconds) }
+    func wait(milliseconds: Int32) -> Bool { KMMicWait(unit, milliseconds) }
 
     func read(_ samples: UnsafeMutableBufferPointer<Int16>) -> (position: UInt64, age: UInt32)? {
         var position: UInt64 = 0, age: UInt32 = 0
-        return PMMicRead(unit, samples.baseAddress!, Int32(samples.count), &position, &age) ? (position, age) : nil
+        return KMMicRead(unit, samples.baseAddress!, Int32(samples.count), &position, &age) ? (position, age) : nil
     }
 
     /// How much sound the iPhone hands over at a time, in milliseconds.
-    var blockMilliseconds: Double { Double(PMMicBlock(unit)) / 48 }
+    var blockMilliseconds: Double { Double(KMMicBlock(unit)) / 48 }
 }

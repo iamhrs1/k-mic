@@ -7,14 +7,14 @@
 	objects = {
 
 /* Begin PBXFileReference section */
-		A10000000000000000000001 /* PhoneMic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PhoneMic.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000001 /* KMic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KMic.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		A20000000000000000000001 /* PhoneMic */ = {
+		A20000000000000000000001 /* KMic */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = PhoneMic;
+			path = KMic;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,7 +33,7 @@
 		A40000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
-				A20000000000000000000001 /* PhoneMic */,
+				A20000000000000000000001 /* KMic */,
 				A10000000000000000000002 /* Info.plist */,
 				A40000000000000000000002 /* Products */,
 			);
@@ -42,7 +42,7 @@
 		A40000000000000000000002 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000001 /* PhoneMic.app */,
+				A10000000000000000000001 /* KMic.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -50,9 +50,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A50000000000000000000001 /* PhoneMic */ = {
+		A50000000000000000000001 /* KMic */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A90000000000000000000002 /* Build configuration list for PBXNativeTarget "PhoneMic" */;
+			buildConfigurationList = A90000000000000000000002 /* Build configuration list for PBXNativeTarget "KMic" */;
 			buildPhases = (
 				A60000000000000000000001 /* Sources */,
 				A30000000000000000000001 /* Frameworks */,
@@ -63,11 +63,11 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				A20000000000000000000001 /* PhoneMic */,
+				A20000000000000000000001 /* KMic */,
 			);
-			name = PhoneMic;
-			productName = PhoneMic;
-			productReference = A10000000000000000000001 /* PhoneMic.app */;
+			name = KMic;
+			productName = KMic;
+			productReference = A10000000000000000000001 /* KMic.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -78,7 +78,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 			};
-			buildConfigurationList = A90000000000000000000001 /* Build configuration list for PBXProject "PhoneMic" */;
+			buildConfigurationList = A90000000000000000000001 /* Build configuration list for PBXProject "KMic" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -92,7 +92,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A50000000000000000000001 /* PhoneMic */,
+				A50000000000000000000001 /* KMic */,
 			);
 		};
 /* End PBXProject section */
@@ -155,17 +155,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10;
+				MARKETING_VERSION = 0.11;
 				PRODUCT_BUNDLE_IDENTIFIER = app.phonemic.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_OBJC_BRIDGING_HEADER = PhoneMic/Bridging.h;
+				SWIFT_OBJC_BRIDGING_HEADER = KMic/Bridging.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -176,17 +176,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10;
+				MARKETING_VERSION = 0.11;
 				PRODUCT_BUNDLE_IDENTIFIER = app.phonemic.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_OBJC_BRIDGING_HEADER = PhoneMic/Bridging.h;
+				SWIFT_OBJC_BRIDGING_HEADER = KMic/Bridging.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -195,7 +195,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A90000000000000000000001 /* Build configuration list for PBXProject "PhoneMic" */ = {
+		A90000000000000000000001 /* Build configuration list for PBXProject "KMic" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A80000000000000000000001 /* Debug */,
@@ -204,7 +204,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A90000000000000000000002 /* Build configuration list for PBXNativeTarget "PhoneMic" */ = {
+		A90000000000000000000002 /* Build configuration list for PBXNativeTarget "KMic" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A80000000000000000000003 /* Debug */,

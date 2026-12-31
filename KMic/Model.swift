@@ -135,6 +135,7 @@ final class Model: ObservableObject {
                 self?.cable = new
             }
         }
+        link.note = { Diary.note($0) }
         link.moved = { [weak self] new in Self.onMain { [weak self] in self?.moved(new) } }
         link.gaveUp = { [weak self] in Self.onMain { [weak self] in self?.gaveUp() } }
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -460,12 +461,12 @@ final class Model: ObservableObject {
 
     /// Replaces the usual text of a state when there is more to say.
     var detail: String? {
-        if screen == .lost, lostLong { return "Open k-mic on your PC and connect both to the same network." }
+        if screen == .lost, lostLong { return "Open k-mic on your PC. Connect both to the same network, or use the USB cable." }
         if screen == .inactive, stoppedByItself { return "Your PC was unavailable for 10 minutes." }
         return nil
     }
 
-    /// The cable works through Personal Hotspot, which always uses these addresses.
+    /// Personal Hotspot always uses these addresses.
     var wayName: String { cable ? "USB" : pairing?.host.hasPrefix("172.20.10.") == true ? "Personal Hotspot" : "Wi-Fi" }
 
     /// Figures for the log page.

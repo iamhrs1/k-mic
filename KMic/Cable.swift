@@ -61,12 +61,13 @@ final class Cable {
     private let queue: DispatchQueue
     private let arrived: (NWConnection) -> Void
     private var listener: NWListener?
+    private var notBefore = 0.0         // after a failure
 
     init(queue: DispatchQueue, arrived: @escaping (NWConnection) -> Void) { self.queue = queue; self.arrived = arrived }
 
     /// Call it on the queue, again now and then: it opens the port again when iOS has closed it.
     func open() {
-        guard listener == nil else { return }
+        guard listener == nil, ProcessInfo.processInfo.systemUptime >= notBefore else { return }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true          // a packet doesn't wait for the next one
         let parameters = NWParameters(tls: nil, tcp: tcp)
@@ -77,7 +78,8 @@ final class Cable {
         new.stateUpdateHandler = { [weak self, weak new] state in
             guard let self, let new, new === self.listener else { return }
             switch state {
-            case .failed, .waiting:         // tried again at the next call
+            case .failed, .waiting:         // tried again a little later
+                self.notBefore = ProcessInfo.processInfo.systemUptime + 3
                 new.cancel()
                 self.listener = nil
             default: break

@@ -21,6 +21,8 @@ final class Link {
     var gaveUp: (() -> Void)?
     /// The sound goes over the USB cable from now on, or no longer.
     var cableUsed: ((Bool) -> Void)?
+    /// Something for the log.
+    var note: ((String) -> Void)?
     /// What to report about this iPhone when starting.
     var report: () -> (state: UInt8, battery: UInt8) = { (0, 255) }
 
@@ -172,7 +174,8 @@ final class Link {
         path = nil
         monitor.pathUpdateHandler = { [weak self, weak monitor] new in
             guard let self, let monitor, monitor === self.monitor else { return }
-            let changed = self.path != nil && self.path != new
+            let changed = self.path != nil && self.path != new, there = new.status == .satisfied
+            if there != (self.path.map { $0.status == .satisfied } ?? true) { self.note?(there ? "Local network is back" : "No local network") }
             self.path = new
             guard changed, new.status == .satisfied, self.locked({ self.session == nil }) else { return }
             self.search = Search()
@@ -207,7 +210,8 @@ final class Link {
         watchDoor()
         askCable()
         if locked({ session != nil }) {
-            if now - lastReceipt < 2 { return }
+            // Over the cable an answer comes ten times a second. iOS doesn't always say when it is unplugged.
+            if now - lastReceipt < (onCable ? 0.8 : 2) { return }
             state = .searching              // the PC went quiet
             search = Search()
             look()

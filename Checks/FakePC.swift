@@ -23,7 +23,7 @@ final class FakePC {
     private let listener: NWListener
     private var connection: NWConnection?, way: Way?
     private var random = Data(), session: Wire.Session?, answers: UInt64 = 0, count: UInt32 = 0, newest: UInt64 = 0, before = 0.0
-    private var values = (network: 0, cable: 0, asked: 0, lost: 0, longest: 0.0, goodbye: false, answersCable: true, open: false)
+    private var values = (network: 0, cable: 0, asked: 0, lost: 0, longest: 0.0, goodbye: false, answersCable: true, open: false, stuck: false)
 
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     var network: Int { locked { values.network } }
@@ -34,6 +34,8 @@ final class FakePC {
     var open: Bool { locked { values.open } }
     var goodbye: Bool { get { locked { values.goodbye } } set { locked { values.goodbye = newValue } } }
     var answersCable: Bool { get { locked { values.answersCable } } set { locked { values.answersCable = newValue } } }
+    /// The cable takes everything, but nothing arrives any more, and nobody says so.
+    var stuck: Bool { get { locked { values.stuck } } set { locked { values.stuck = newValue } } }
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
     init(_ pairing: Wire.Pairing) {
@@ -66,6 +68,7 @@ final class FakePC {
     func unplug() { queue.sync { connection?.cancel(); connection = nil; way = nil } }
 
     private func take(_ packet: Data, _ from: Way) {
+        if from.cable, stuck { return }
         switch Wire.kind(of: packet) {
         case .hello:
             if from.cable {

@@ -32,8 +32,8 @@ jobs:
         run: |
           mkdir -p build
           check() {
-            clang -O2 -Wall -Werror -c PhoneMic/Ring.c -o build/Ring.o &&
-            swiftc -swift-version 5 -import-objc-header PhoneMic/Ring.h PhoneMic/Wire.swift PhoneMic/Code.swift PhoneMic/Search.swift PhoneMic/Cable.swift PhoneMic/Link.swift Checks/FakePC.swift Checks/main.swift build/Ring.o -o build/checks &&
+            clang -O2 -Wall -Werror -c KMic/Ring.c -o build/Ring.o &&
+            swiftc -swift-version 5 -import-objc-header KMic/Ring.h KMic/Wire.swift KMic/Code.swift KMic/Search.swift KMic/Cable.swift KMic/Link.swift Checks/FakePC.swift Checks/main.swift build/Ring.o -o build/checks &&
             build/checks Checks/example.txt
           }
           check 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
@@ -53,7 +53,7 @@ jobs:
         run: |
           xcodebuild -version
           mkdir -p build
-          xcodebuild -project PhoneMic.xcodeproj -target PhoneMic -configuration Release -sdk iphoneos \
+          xcodebuild -project KMic.xcodeproj -target KMic -configuration Release -sdk iphoneos \
             SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
           # The log needs a sign-in, these notes do not.
@@ -64,9 +64,9 @@ jobs:
 
       - name: Pack the unsigned IPA
         run: |
-          app=build/xcode/Release-iphoneos/PhoneMic.app
-          test -f "$app/PhoneMic"
-          lipo -archs "$app/PhoneMic" | grep -qw arm64
+          app=build/xcode/Release-iphoneos/KMic.app
+          test -f "$app/KMic"
+          lipo -archs "$app/KMic" | grep -qw arm64
           plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q audio
           plutil -extract NSBonjourServices xml1 -o - "$app/Info.plist" | grep -q _k-mic-pair._udp
           for text in CFBundleDisplayName NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription CFBundleIdentifier; do

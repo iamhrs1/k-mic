@@ -108,23 +108,23 @@ check(waits.prefix(9).reduce(0, +) < 5 && zip(waits, waits.dropFirst()).allSatis
 check((0..<190).allSatisfy { places[$0..<($0 + 9)].contains(.usual) && places[$0..<($0 + 9)].contains(.name) }, "address and name are never left out for long")
 
 // The buffer between the microphone and the sending thread
-let ring = PMRingCreate()
+let ring = KMRingCreate()
 var out = [Int16](repeating: 0, count: 480), position: UInt64 = 0, newestAt: UInt64 = 0, right = true, next = 0, taken = 0
 for block in 0..<2000 {
     let count = block % 3 == 0 ? 256 : 240
     let piece = (0..<count).map { Int16(truncatingIfNeeded: next + $0) }
     next += count
-    PMRingWrite(ring, piece, Int32(count), 1 << 40)
-    while PMRingRead(ring, &out, 480, &position, &newestAt) {
+    KMRingWrite(ring, piece, Int32(count), 1 << 40)
+    while KMRingRead(ring, &out, 480, &position, &newestAt) {
         right = right && position == taken && (0..<480).allSatisfy { out[$0] == Int16(truncatingIfNeeded: taken + $0) }
         taken += 480
     }
 }
 check(right && next - taken < 480, "sound passes the buffer unchanged")
-PMRingWrite(ring, [Int16](repeating: 7, count: 8000), 8000, 1 << 40)
-check(PMRingRead(ring, &out, 480, &position, &newestAt) && Int(position) == next + 8000 - 480 && newestAt == 1 << 40, "after a hold-up it goes on with the newest sound")
-check(abs(PMHostSeconds(PMHostTicks(0.01)) - 0.01) < 1e-6, "time is converted correctly")
-PMRingDestroy(ring)
+KMRingWrite(ring, [Int16](repeating: 7, count: 8000), 8000, 1 << 40)
+check(KMRingRead(ring, &out, 480, &position, &newestAt) && Int(position) == next + 8000 - 480 && newestAt == 1 << 40, "after a hold-up it goes on with the newest sound")
+check(abs(KMHostSeconds(KMHostTicks(0.01)) - 0.01) < 1e-6, "time is converted correctly")
+KMRingDestroy(ring)
 
 // The way to the PC: over the network, over the cable, and changing between them
 let pc = FakePC(pairing)
@@ -166,6 +166,12 @@ check(until { pc.network > left + 50 } && news.all == ["cable", "network"], "lin
 pc.plug(answers: true)
 let earlier = pc.cable
 check(until { pc.cable > earlier + 50 }, "link: plugged in again, it uses the cable again")
+let over = pc.network, stuckSince = Date()
+pc.stuck = true
+check(until { pc.network > over } && Date().timeIntervalSince(stuckSince) < 1.9, "link: nothing arrives over the cable, so it goes back to the network soon (\(Int(Date().timeIntervalSince(stuckSince) * 1000)) ms)")
+let again = pc.cable
+pc.stuck = false
+check(until { pc.cable > again + 50 }, "link: and to the cable as soon as it works again")
 pc.goodbye = false
 going = false
 link.stop { for _ in 0..<3 { link.send(position: 0, age: 0, state: Wire.stopped, battery: 80, samples: UnsafeBufferPointer(start: nil, count: 0)) } }
