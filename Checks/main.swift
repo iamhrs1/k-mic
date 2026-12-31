@@ -149,9 +149,10 @@ Thread.detachNewThread {
 check(until { pc.network > 50 }, "link: sound arrives over the network")
 pc.plug(answers: false)
 check(until { pc.asked > 0 }, "link: the PC is let in over the cable and asked to start")
-let steady = pc.network
+let steady = pc.network, sentBefore = Int(link.counts.sent)
 Thread.sleep(forTimeInterval: 1.5)
-check(pc.network - steady > 80 && pc.cable == 0 && news.all.isEmpty, "link: without an answer there the sound stays on the network")
+let arrived = pc.network - steady, sentNow = Int(link.counts.sent) - sentBefore       // a new start would count from 0 again
+check(sentNow > 30 && abs(arrived - sentNow) <= 5 && pc.cable == 0 && news.all.isEmpty, "link: without an answer there the sound stays on the network (sent \(sentNow), arrived \(arrived), cable \(pc.cable), \(news.all))")
 pc.answersCable = true
 check(until { pc.cable > 50 } && news.all == ["cable"], "link: with an answer it changes to the cable")
 let left = pc.network
