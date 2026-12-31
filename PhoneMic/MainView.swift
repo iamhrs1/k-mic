@@ -68,9 +68,7 @@ struct MainView: View {
         .onChange(of: screen) { AccessibilityNotification.Announcement(look.title).post() }
         .onChange(of: model.pairing?.id) { scanning = false }
         .sheet(isPresented: $scanning) {
-            NavigationStack {
-                PairView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } } }
-            }
+            PairView(cancel: { scanning = false })
         }
     }
 

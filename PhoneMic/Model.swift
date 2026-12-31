@@ -72,6 +72,9 @@ final class Model: ObservableObject {
     @Published private(set) var lostLong = false
     @Published private(set) var sources: [Microphone.Source] = []
     @Published var problem: Problem?
+    @Published private(set) var codeNote = Model.firstNote     // about the six digits
+
+    private var codeAttempt: CodeAttempt?, codeDigits = "", spent: Set<String> = [], turn = 0
 
     // MARK: Settings
 
@@ -325,11 +328,64 @@ final class Model: ObservableObject {
             return
         }
         stop()
+        pair(invitation)
+    }
+
+    private func pair(_ invitation: Wire.Invitation) {
         pairingNow = true
         attempt = PairingAttempt(invitation, phoneName: UIDevice.current.name) { [weak self] result in
             Task { @MainActor [weak self] in self?.finished(result) }
         }
     }
+
+    /// Six digits instead of the QR code.
+    func entered(_ digits: String, for target: CodeAttempt.Target) {
+        guard !pairingNow else { return }
+        // Whoever pretended to be the PC may know a part of these digits now.
+        if spent.contains(digits) { codeNote = "Code already used. Select New code on your PC."; return }
+        stop()
+        codeNote = nil
+        self.turn += 1
+        let turn = self.turn
+        codeAttempt = CodeAttempt(digits, target) { [weak self] result, spent in
+            Task { @MainActor [weak self] in
+                guard let self, self.turn == turn else { return }
+                if spent { self.spent.insert(digits) }
+                self.exchanged(result)
+            }
+        }
+        codeDigits = digits
+        pairingNow = codeAttempt != nil
+    }
+
+    /// Back was tapped.
+    func cancelCode() {
+        codeNote = nil
+        guard let codeAttempt else { return }
+        turn += 1
+        codeAttempt.cancel()
+        self.codeAttempt = nil
+        spent.insert(codeDigits)
+        pairingNow = false
+    }
+
+    private func exchanged(_ result: Result<Wire.Invitation, CodeAttempt.Failure>) {
+        codeAttempt = nil
+        switch result {
+        case .success(let invitation): pair(invitation); return
+        case .failure(.wrong): codeNote = "Wrong code. Enter the new one."
+        case .failure(.noCode): codeNote = "No code available. Wait for a new one on your PC."
+        case .failure(.interrupted): codeNote = "Connection interrupted. Enter the new code."
+        case .failure(.noAnswer): problem = Self.notFound
+        case .failure(.notAllowed): problem = Self.networkOff
+        case .failure(.otherVersion): problem = Self.versions
+        }
+        pairingNow = false
+    }
+
+    private static let notFound = Problem(title: "PC Not Found", text: "Connect the iPhone and the PC to the same network, and keep the code open on the PC. A VPN or a guest Wi-Fi can block the connection.", settings: false)
+    private static let networkOff = Problem(title: "Local Network Access Off", text: "Allow access in iPhone Settings, then try again.", settings: true)
+    private static let versions = Problem(title: "Update Required", text: "The app and the PC program are different versions. Install the matching versions.", settings: false)
 
     private func finished(_ result: Result<Wire.Pairing, PairingAttempt.Failure>) {
         pairingNow = false
@@ -340,13 +396,13 @@ final class Model: ObservableObject {
             Store.save(new)
             start()
         case .failure(.noAnswer):
-            problem = Problem(title: "PC Not Found", text: "Connect the iPhone and the PC to the same network, and keep the code open on the PC. A VPN or a guest Wi-Fi can block the connection.", settings: false)
+            problem = Self.notFound
         case .failure(.notAllowed):
-            problem = Problem(title: "Local Network Access Off", text: "Allow access in iPhone Settings, then scan the code again.", settings: true)
+            problem = Self.networkOff
         case .failure(.refused(.otherVersion)):
-            problem = Problem(title: "Update Required", text: "The app and the PC program are different versions. Install the matching versions.", settings: false)
+            problem = Self.versions
         case .failure(.refused):
-            problem = Problem(title: "Code No Longer Valid", text: "Scan the new code shown on your PC.", settings: false)
+            problem = Problem(title: "Code No Longer Valid", text: "Use the new code shown on your PC.", settings: false)
         }
     }
 
@@ -430,14 +486,22 @@ final class Model: ObservableObject {
     #if targetEnvironment(simulator)
     static let demo = UserDefaults.standard.string(forKey: "screen")
     static var firstPairing: Wire.Pairing? {
-        demo == nil || demo == "pair" || demo == "camera" ? nil : Wire.Pairing(id: Data(), key: Data(), host: "192.0.2.1", port: 8470, pcName: "My Laptop")
+        demo == nil || ["pair", "camera", "choose", "code", "codeWrong"].contains(demo) ? nil : Wire.Pairing(id: Data(), key: Data(), host: "192.0.2.1", port: 8470, pcName: "My Laptop")
     }
     static var firstPages: [MainView.Page] { demo == "settings" ? [.settings] : [] }
-    static var cameraForPictures: Bool? { demo == "pair" ? true : demo == "camera" ? false : nil }
+    static var cameraForPictures: Bool? { demo == "camera" ? false : firstPairing == nil && demo != nil ? true : nil }
+    static var firstTyping: Bool { ["choose", "code", "codeWrong"].contains(demo) }
+    static var firstTarget: CodeAttempt.Target? { firstTyping && demo != "choose" ? .name("GAMING-PC") : nil }
+    static var firstDigits: String { demo == "code" ? "4829" : "" }
+    static var firstNote: String? { demo == "codeWrong" ? "Wrong code. Enter the new one." : nil }
     #else
     static let demo: String? = nil
     static var firstPairing: Wire.Pairing? { Store.load() }
     static var firstPages: [MainView.Page] { [] }
     static var cameraForPictures: Bool? { nil }
+    static var firstTyping: Bool { false }
+    static var firstTarget: CodeAttempt.Target? { nil }
+    static var firstDigits: String { "" }
+    static var firstNote: String? { nil }
     #endif
 }

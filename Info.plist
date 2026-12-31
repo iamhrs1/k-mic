@@ -13,6 +13,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_k-mic._udp</string>
+		<string>_k-mic-pair._udp</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

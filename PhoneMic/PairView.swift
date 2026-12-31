@@ -1,12 +1,28 @@
 import AVFoundation
 import SwiftUI
 
-/// Scans the code on the PC. Shown until this iPhone has a PC.
+/// Scans the code on the PC, or lets the user enter six digits. Shown until this iPhone has a PC.
 struct PairView: View {
+    /// For the sheet, which can be closed.
+    var cancel: (() -> Void)?
     @EnvironmentObject private var model: Model
     @State private var allowed: Bool? = Model.cameraForPictures
+    @State private var typing = Model.firstTyping
 
     var body: some View {
+        NavigationStack {
+            scan
+                .toolbar(cancel == nil ? .hidden : .visible, for: .navigationBar)
+                .toolbar { if let cancel { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) } } }
+                .navigationDestination(isPresented: $typing) { CodeView() }
+        }
+        .alert(model.problem?.title ?? "", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }), presenting: model.problem) { problem in
+            if problem.settings { Button("Open Settings") { openSettings() } }
+            Button("OK", role: .cancel) {}
+        } message: { Text($0.text) }
+    }
+
+    private var scan: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 Text("Connect to Your PC").font(.title.bold()).accessibilityAddTraits(.isHeader)
@@ -14,11 +30,11 @@ struct PairView: View {
             }
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
-            .padding(.top, 44)
+            .padding(.top, cancel == nil ? 44 : 8)
             ZStack {
                 Color.card
                 if allowed == true {
-                    Scanner(active: !model.pairingNow && model.problem == nil) { model.scanned($0) }
+                    Scanner(active: !typing && !model.pairingNow && model.problem == nil) { model.scanned($0) }
                         .accessibilityLabel("Camera view")
                     Image(systemName: "viewfinder")
                         .font(.system(size: 216, weight: .ultraLight))
@@ -36,22 +52,25 @@ struct PairView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .padding(.top, 32)
-            .padding(.bottom, allowed == false ? 24 : 8)
+            .padding(.bottom, 24)
             if allowed == false {
                 Button { openSettings() } label: { Text("Open Settings").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 12)
             }
+            Button { typing = true } label: { Text("Enter Code Instead").font(.headline).frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(.white)
+                .disabled(model.pairingNow)
+                .padding(.bottom, 8)
         }
         .padding(.horizontal, 16)
         .background(.black)
         .task { if allowed == nil { allowed = await AVCaptureDevice.requestAccess(for: .video) } }
-        .alert(model.problem?.title ?? "", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }), presenting: model.problem) { problem in
-            if problem.settings { Button("Open Settings") { openSettings() } }
-            Button("OK", role: .cancel) {}
-        } message: { Text($0.text) }
     }
 }
 

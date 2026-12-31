@@ -51,6 +51,46 @@ check(again == status && content.number(0) == UInt64(480), "a packet with only t
 
 check(Wire.name(for: pairing.key) == example["name"]!, "the PC is looked for under the name it announces")
 
+// Pairing with the six digits
+let own = try P256.KeyAgreement.PrivateKey(rawRepresentation: value("ownKey"))
+let nonces = (0..<20).map { value("codeNonces").part(16 * $0, 16) }
+func exchange(_ digits: String) -> CodeExchange { CodeExchange(digits: digits, own: own, nonces: nonces)! }
+func piece(_ name: String, _ round: Int) -> Data { value(name).part(61 * round, 61) }
+var code = exchange(example["digits"]!)
+check(code.open == value("openPacket"), "digits: the first request is what the PC expects")
+check(code.opened(value("openedPacket")) == piece("stepPackets", 0) && !code.spent, "digits: the PC's answer leads to the first step")
+var matching = true
+for round in 0..<20 {
+    if round > 0 { matching = matching && code.stepped(piece("steppedPackets", round - 1)) == .ignored }
+    matching = matching && code.stepped(piece("steppedPackets", round)) == .next(piece("stepPackets", round + 1))
+}
+check(matching && code.spent, "digits: all 20 rounds are what the PC expects, repeated answers are ignored")
+check(code.stepped(piece("steppedPackets", 20)) == .complete(value("codeSecret")), "digits: both sides have the same secret")
+
+let right = Int(example["digits"]!)!
+let elsewhere = (0..<20).filter { right ^ (1 << $0) < 1_000_000 }.allSatisfy { bit in
+    var other = exchange(String(format: "%06d", right ^ (1 << bit)))
+    _ = other.opened(value("openedPacket"))
+    for round in 0...20 {
+        let answer = other.stepped(piece("steppedPackets", round))
+        if answer == .wrong { return round == bit + 1 }
+    }
+    return false
+}
+check(elsewhere, "digits: a PC that doesn't know them is noticed at the first wrong bit")
+var between = exchange(example["digits"]!), elsewhereKey = Wire.head(.opened) + P256.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+_ = between.opened(elsewhereKey)
+check(between.stepped(piece("steppedPackets", 0)) == .ignored, "digits: answers for another attempt are ignored")
+elsewhereKey[40] ^= 1
+var bent = exchange(example["digits"]!)
+check(bent.opened(elsewhereKey) == nil && bent.opened(Wire.head(.opened) + Data(count: 64)) == nil, "digits: points that are not on the curve are refused")
+check(["12345", "1234567", "12a456", "+12345", "", "１２３４５６"].allSatisfy { CodeExchange(digits: $0) == nil }, "digits: exactly six")
+
+check(["10.0.0.1", "172.20.10.2", "192.168.1.20", "169.254.3.4"].allSatisfy { Wire.isPrivate($0) }, "addresses of home networks are accepted")
+check(["8.8.8.8", "172.32.0.1", "192.169.1.1", "192.168.1", "192.168.1.256", "192.168.1.1.", "pc.example.com", ""].allSatisfy { !Wire.isPrivate($0) }, "others are not")
+let outside = Data([8, 8, 8, 8, 0x21, 0x16]) + Data(count: 16)
+check(Wire.Invitation(code: "PHONEMIC1:" + outside.base64EncodedString().replacingOccurrences(of: "=", with: "")) == nil, "a QR code can't send the sound elsewhere")
+
 // Looking for the PC
 var search = Search(), places: [Search.Place] = [], waits: [Double] = []
 for _ in 0..<200 { let next = search.next(usual: 8473); places.append(next.place); waits.append(next.wait) }

@@ -23,8 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: 1, normal: active settings pair lost interrupted inactive, large: active }
+          - { part: 1, normal: active settings lost interrupted inactive, large: active }
           - { part: 2, normal: camera version silent microphoneOff networkOff connecting unknown, large: settings version }
+          - { part: 3, normal: pair choose code codeWrong, large: choose code }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

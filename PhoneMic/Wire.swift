@@ -8,8 +8,8 @@ enum Wire {
     static let micModeOn: UInt8 = 1, interrupted: UInt8 = 2, stopped: UInt8 = 4
     static let ports: ClosedRange<UInt16> = 8470...8479
 
-    enum Kind: UInt8 { case pair = 1, paired, hello, welcome, sound, received, refused }
-    enum Refusal: UInt8 { case otherVersion = 1, phoneUnknown, codeInvalid }
+    enum Kind: UInt8 { case pair = 1, paired, hello, welcome, sound, received, refused, open, opened, step, stepped }
+    enum Refusal: UInt8 { case otherVersion = 1, phoneUnknown, codeInvalid, digitsWrong }
 
     static func head(_ kind: Kind) -> Data { Data([0x50, 0x4D, version, kind.rawValue]) }
 
@@ -47,12 +47,23 @@ enum Wire {
         derive(key, Data(), "find", 8).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
     }
     static let service = "_k-mic._udp"
+    /// Under this one a PC announces itself with its own name while it shows a code for pairing.
+    static let offer = "_k-mic-pair._udp"
+
+    /// Whether this is an address of a home network. Sound never goes anywhere else.
+    static func isPrivate(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+        guard parts.count == 4, let a = parts[0], let b = parts[1], parts[2] != nil, parts[3] != nil else { return false }
+        return a == 10 || a == 127 || (a == 172 && (16..<32).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254)
+    }
 
     // MARK: Pairing
 
-    /// The content of the QR code.
+    /// The content of the QR code, or what the six digits led to.
     struct Invitation {
         let host: String, port: UInt16, secret: Data
+
+        init(host: String, port: UInt16, secret: Data) { self.host = host; self.port = port; self.secret = secret }
 
         init?(code: String) {
             let start = "PHONEMIC1:"
@@ -63,6 +74,7 @@ enum Wire {
             host = all.part(0, 4).map { String($0) }.joined(separator: ".")
             port = all.number(4)
             secret = all.part(6, 16)
+            guard Wire.isPrivate(host), port > 0 else { return nil }
         }
     }
 

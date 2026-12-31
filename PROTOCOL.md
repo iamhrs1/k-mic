@@ -21,6 +21,37 @@ secret `S` (16). The secret is valid for five minutes and for one phone.
 Both sides now have the lasting key `K = HKDF(S, phone random + PC random, "pair key")`. The PC keeps the phone only after
 the first valid Hello.
 
+### With six digits instead
+
+The QR code can be replaced by six digits that the PC shows next to it. The two sides agree on a strong secret first; the
+digits only prove that nobody sits in between. They are compared in 20 rounds, bit by bit, as in the passkey entry of
+Bluetooth. Points are on the curve P-256, X and Y with 32 bytes each. `P` is the phone's point followed by the PC's.
+
+| Kind | From | Content |
+|---|---|---|
+| 8 Open | phone | a new point 64 |
+| 9 Opened | PC | a new point 64 |
+| 10 Step | phone | attempt 8 = first 8 bytes of `SHA256(P)`, round `r` 1, nonce of round `r` 16, proof for round `r+1` 32 |
+| 11 Stepped | PC | the same with the PC's own nonce and proof |
+
+`r` runs from 0 to 20. In round 0 the nonce is zero, in round 20 the proof. For each round both sides take a new random nonce.
+
+    proof for round r = HMAC-SHA256(nonce of round r, P + side + r + bit)
+
+`side` is 1 for the phone and 2 for the PC, `r` one byte, `bit` the bit `r-1` of the digits read as a number, counted from
+the lowest. Each side checks the nonce it gets against the proof from the step before. The PC does so before it answers, so
+it shows its own bit only to someone who knew it. The first mismatch ends the attempt.
+
+After round 20 both have the secret `S = HKDF(SHA256(x), P, "code secret")` with 16 bytes, where `x` is the X coordinate of
+the shared point. The phone goes on with kind 1 as if it had scanned `S`.
+
+- The digits are valid for five minutes, only while they are shown, and for one attempt. After a mismatch, or 4 seconds
+  without the next step once the first bit was shown, the PC shows others. After three such attempts it shows none for 30
+  seconds, and longer each time.
+- The phone never uses digits again of which it has shown a bit.
+- The PC accepts one attempt at a time, all from the same address and port. A repeated packet gets the same answer.
+- While the digits are shown, the PC announces the service `_k-mic-pair._udp` with its name and port (Bonjour).
+
 ## Starting, every time
 
 | Kind | From | Content |
@@ -57,5 +88,6 @@ The PC drops packets that are repeated, older than the 64 newest, or not genuine
 
 ## Hints
 
-Kind 7, from the PC, one byte: 1 = other version, 2 = phone unknown, 3 = code invalid or used. These are not
+Kind 7, from the PC, one byte: 1 = other version, 2 = phone unknown, 3 = code invalid or used, or none
+shown, 4 = wrong digits. These are not
 authenticated, so the phone only shows them and never deletes a pairing because of them.

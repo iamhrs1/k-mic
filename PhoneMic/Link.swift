@@ -244,6 +244,117 @@ final class Link {
     var counts: (sent: UInt64, received: UInt32) { locked { (soundSent, soundReceived) } }
 }
 
+/// Goes through the exchange with the six digits. Ends with a secret as if a QR code had been scanned.
+final class CodeAttempt {
+    /// A PC that was found by its name, or one with an address typed by the user.
+    enum Target: Hashable {
+        case name(String), address(String)
+        var text: String { switch self { case .name(let text), .address(let text): text } }
+    }
+    enum Failure: Error { case noAnswer, notAllowed, interrupted, wrong, noCode, otherVersion }
+
+    private let queue = DispatchQueue(label: "code")
+    private var exchange: CodeExchange
+    private var connections: [NWConnection]         // for a typed address one for every port the PC may have
+    private var way: NWConnection?                  // the one that was answered
+    private var packet: Data, since: Double
+    private var done: ((Result<Wire.Invitation, Failure>, _ spent: Bool) -> Void)?
+
+    private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
+    /// `spent` tells whether the digits must not be entered again.
+    init?(_ digits: String, _ target: Target, done: @escaping (Result<Wire.Invitation, Failure>, _ spent: Bool) -> Void) {
+        guard let exchange = CodeExchange(digits: digits) else { return nil }
+        self.exchange = exchange
+        self.done = done
+        packet = exchange.open
+        since = Self.now()
+        let places: [NWEndpoint] = switch target {
+            case .name(let name): [.service(name: name, type: Wire.offer, domain: "local.", interface: nil)]
+            case .address(let host): Wire.ports.map { .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: $0)!) }
+        }
+        connections = places.map { NWConnection(to: $0, using: Link.parameters()) }
+        for connection in connections {
+            receive(connection)
+            connection.start(queue: queue)
+        }
+        queue.async { self.ask() }
+    }
+
+    func cancel() {
+        queue.async {
+            self.done = nil
+            self.connections.forEach { $0.cancel() }
+        }
+    }
+
+    private func finish(_ result: Result<Wire.Invitation, Failure>) {
+        guard let done else { return }
+        self.done = nil
+        connections.forEach { $0.cancel() }
+        done(result, exchange.spent)
+    }
+
+    /// Sends the current request until it is answered.
+    private func ask() {
+        guard done != nil else { return }
+        // iOS asks for the local network at the first try, so at first there is time to answer that.
+        if Self.now() - since > (way == nil ? 12 : 4) {
+            let denied = connections.contains { $0.currentPath?.unsatisfiedReason == .localNetworkDenied }
+            finish(.failure(way != nil ? .interrupted : denied ? .notAllowed : .noAnswer))
+            return
+        }
+        send()
+        queue.asyncAfter(deadline: .now() + 0.3) { self.ask() }
+    }
+
+    private func send() {
+        for connection in way.map({ [$0] }) ?? connections { connection.send(content: packet, completion: .idempotent) }
+    }
+
+    private func go(on next: Data) {
+        packet = next
+        since = Self.now()
+        send()
+    }
+
+    private func receive(_ from: NWConnection) {
+        from.receiveMessage { packet, _, _, error in
+            if let packet { self.take(Data(packet), from) }
+            if error == nil, self.done != nil { self.receive(from) }
+        }
+    }
+
+    private func take(_ new: Data, _ from: NWConnection) {
+        guard done != nil, way == nil || way === from else { return }
+        switch Wire.kind(of: new) {
+        case .opened where way == nil:
+            guard let next = exchange.opened(new) else { return }
+            way = from
+            for other in connections where other !== from { other.cancel() }
+            go(on: next)
+        case .stepped:
+            switch exchange.stepped(new) {
+            case .next(let next): go(on: next)
+            case .complete(let secret):
+                guard case .hostPort(.ipv4(let address), let port)? = from.currentPath?.remoteEndpoint else { finish(.failure(.interrupted)); return }
+                finish(.success(Wire.Invitation(host: address.rawValue.map { String($0) }.joined(separator: "."), port: port.rawValue, secret: secret)))
+            case .wrong: finish(.failure(.wrong))
+            case .ignored: break
+            }
+        case .refused:
+            // Anyone could send this. At worst a code has to be entered again.
+            switch Wire.Refusal(rawValue: new.part(4, 1).first!) {
+            case .digitsWrong: finish(.failure(.wrong))
+            case .codeInvalid: finish(.failure(.noCode))
+            case .otherVersion: finish(.failure(.otherVersion))
+            default: break
+            }
+        default: break
+        }
+    }
+}
+
 /// Pairs with a PC, once. Ends with the PC knowing this iPhone for good.
 final class PairingAttempt {
     enum Failure: Error { case noAnswer, notAllowed, refused(Wire.Refusal) }
