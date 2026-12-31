@@ -79,11 +79,16 @@ number. Authenticated: bytes 0–15.
 |---|---|---|
 | 5 Sound | phone | position 8 of the first sample, age 4 of the newest sample when sent (µs), PC time 4 from the last kind 6 (0 = none), time 4 since that arrived (µs), state 1, battery 1 (0–100, 255 = unknown), samples (may be none) |
 | 6 Received | PC | PC time 4 (µs, never 0), newest number 8, count 4 of packets with sound. About ten per second |
+| 12 Missing | PC | newest number 8, bits 4: bit 0 = the packet before the newest is missing, bit 1 = the one before that, up to bit 7 |
 
 The phone shows the microphone as active only while that count grows. After two seconds without a kind 6 it starts over with
 a new Hello.
 
 State bits: 1 = iPhone Mic Mode is on, 2 = the microphone is interrupted, 4 = stopped by the user.
+On kind 12 the phone sends the missing packets again, byte for byte as before, as long as it still has them (the last 32).
+The PC asks as soon as a later packet is there, at most three times for each, at least 8 ms apart. Programs that don't know
+kind 12 ignore it; the PC then plays over the gap.
+
 The PC drops packets that are repeated, older than the 64 newest, or not genuine.
 
 ## Hints

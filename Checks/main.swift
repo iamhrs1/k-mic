@@ -49,6 +49,14 @@ let content = Wire.open(status.part(16, status.count - 16), session.toPC, Wire.c
 let again = session.sound(position: content.number(0), age: content.number(8), pcTime: content.number(12), sincePcTime: content.number(16), state: content[20], battery: content[21], samples: UnsafeBufferPointer(start: nil, count: 0))
 check(again == status && content.number(0) == UInt64(480), "a packet with only the state is what the PC expects")
 
+// The PC got packets 1 and 3 and asks for the second one.
+_ = samples.withUnsafeBufferPointer { session.sound(position: 480, age: 0, pcTime: 0, sincePcTime: 0, state: 0, battery: 255, samples: $0) }
+var bentQuestion = value("missingPacket")
+bentQuestion[20] ^= 1
+check(session.missing(bentQuestion).isEmpty, "a changed question for a lost packet is refused")
+check(session.missing(value("missingPacket")) == [status], "a lost packet is sent again, unchanged")
+check(session.missing(value("missingPacket")).isEmpty, "the same question again is refused")
+
 check(Wire.name(for: pairing.key) == example["name"]!, "the PC is looked for under the name it announces")
 
 // Pairing with the six digits

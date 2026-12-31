@@ -8,7 +8,7 @@ enum Wire {
     static let micModeOn: UInt8 = 1, interrupted: UInt8 = 2, stopped: UInt8 = 4
     static let ports: ClosedRange<UInt16> = 8470...8479
 
-    enum Kind: UInt8 { case pair = 1, paired, hello, welcome, sound, received, refused, open, opened, step, stepped }
+    enum Kind: UInt8 { case pair = 1, paired, hello, welcome, sound, received, refused, open, opened, step, stepped, missing }
     enum Refusal: UInt8 { case otherVersion = 1, phoneUnknown, codeInvalid, digitsWrong }
 
     static func head(_ kind: Kind) -> Data { Data([0x50, 0x4D, version, kind.rawValue]) }
@@ -125,6 +125,8 @@ enum Wire {
         let toPC: SymmetricKey, toPhone: SymmetricKey
         private(set) var sent: UInt64 = 0
         private var newestReceived: UInt64 = 0
+        /// The latest packets, each at its number modulo the length, in case the PC misses one.
+        private var kept = [Data](repeating: Data(), count: 32)
 
         init(id: Data, key: Data, salt: Data) {
             self.id = id
@@ -138,7 +140,9 @@ enum Wire {
             var content = Data(capacity: 22 + 2 * samples.count)
             content = content.adding(position).adding(age).adding(pcTime).adding(sincePcTime).adding(state).adding(battery)
             content.append(contentsOf: UnsafeRawBufferPointer(samples))     // iPhones store numbers the way the protocol wants samples
-            return front + Wire.seal(content, toPC, Wire.counter(sent), front)
+            let packet = front + Wire.seal(content, toPC, Wire.counter(sent), front)
+            kept[Int(sent % 32)] = packet
+            return packet
         }
 
         func receipt(_ packet: Data) -> Receipt? {
@@ -149,6 +153,22 @@ enum Wire {
             else { return nil }
             newestReceived = number
             return Receipt(pcTime: content.number(0), newest: content.number(4), count: content.number(12))
+        }
+
+        /// The packets the PC asks for again, exactly as they were sent. Empty if the question is not genuine.
+        func missing(_ packet: Data) -> [Data] {
+            guard Wire.kind(of: packet) == .missing, packet.count == Wire.headBytes + 12 + 16, packet.part(4, 4) == id else { return [] }
+            let number: UInt64 = packet.number(8)
+            guard number > newestReceived,
+                  let content = Wire.open(packet.part(16, 28), toPhone, Wire.counter(number), packet.part(0, 16))
+            else { return [] }
+            newestReceived = number
+            let newest: UInt64 = content.number(0), bits: UInt32 = content.number(8)
+            return (0..<8).compactMap { back in
+                guard bits >> UInt32(back) & 1 != 0, newest <= sent, newest > UInt64(back) + 1 else { return nil }
+                let wanted = newest - UInt64(back) - 1
+                return sent - wanted < 32 ? kept[Int(wanted % 32)] : nil
+            }
         }
     }
 }

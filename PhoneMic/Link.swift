@@ -220,6 +220,9 @@ final class Link {
             search = Search()
             if news { lastSound = now }
             state = now - lastSound < 1 ? .active : .connected
+        case .missing:
+            // Lost on the way. Sent again at once, it usually still comes in time.
+            for old in locked({ session?.missing(packet) ?? [] }) { connection?.send(content: old, completion: .idempotent) }
         case .refused:
             // Anyone could send this, so it is only shown. The search goes on.
             if state != .active, state != .connected, let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { state = .refused(why) }
