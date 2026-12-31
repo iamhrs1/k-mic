@@ -96,3 +96,7 @@ The PC drops packets that are repeated, older than the 64 newest, or not genuine
 Kind 7, from the PC, one byte: 1 = other version, 2 = phone unknown, 3 = code invalid or used, or none
 shown, 4 = wrong digits. These are not
 authenticated, so the phone only shows them and never deletes a pairing because of them.
+
+## Over the USB cable (test)
+
+Apple's service for iPhones on the PC connects to TCP port 8480 of the app, which listens on 127.0.0.1 only and only while it is started. The same packets travel there in both directions, each with its length in front (2 bytes, highest first, 5 to 4096). Nothing else differs: the app starts with a new request (3), and the PC changes over with the first genuine sound of the new session. Without an answer there, the app stays on the network.

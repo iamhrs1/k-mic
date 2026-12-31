@@ -19,13 +19,19 @@ final class Link {
     var moved: ((Wire.Pairing) -> Void)?
     /// The PC has been away for too long.
     var gaveUp: (() -> Void)?
+    /// The sound goes over the USB cable from now on, or no longer.
+    var cableUsed: ((Bool) -> Void)?
     /// What to report about this iPhone when starting.
     var report: () -> (state: UInt8, battery: UInt8) = { (0, 255) }
 
     private let queue = DispatchQueue(label: "network", qos: .userInteractive)      // everything below belongs to it, except "shared"
     private var pairing: Wire.Pairing?
-    private var connection: NWConnection?
+    private var connection: Way?                    // over the network
     private var place: Search.Place?
+    private var cable: Way?, cableRandom = Data(), nextCableHello = 0.0      // see cableArrived
+    private var onCable = false { didSet { if onCable != oldValue { cableUsed?(onCable) } } }
+    private lazy var door = Cable(queue: queue) { [weak self] in self?.cableArrived($0) }
+    private var doorSeen: UInt64 = 0, doorDoubtful = false
     private var timer: DispatchSourceTimer?
     private var random = Data(), nextHello = 0.0, search = Search()
     private var lastReceipt = 0.0, lastSound = 0.0, lastTick = 0.0, away = 0.0
@@ -35,7 +41,7 @@ final class Link {
     /// What the sending thread needs, behind a lock.
     private let lock = NSLock()
     private var session: Wire.Session?
-    private var ready: NWConnection?
+    private var ready: Way?
     private var pcTime: UInt32 = 0, pcTimeAt = 0.0
     private var soundSent: UInt64 = 0, soundReceived: UInt32 = 0
 
@@ -78,10 +84,13 @@ final class Link {
             self.monitor = nil
             self.state = .off
             // The goodbye needs a moment to leave the iPhone.
-            let old = self.connection
+            let old = self.connection, oldCable = self.cable
             self.connection = nil
+            self.cable = nil
+            self.onCable = false
+            self.door.close()
             self.locked { self.session = nil; self.ready = nil }
-            self.queue.asyncAfter(deadline: .now() + 0.3) { old?.cancel() }
+            self.queue.asyncAfter(deadline: .now() + 0.3) { old?.connection.cancel(); oldCable?.connection.cancel() }
         }
     }
 
@@ -96,9 +105,65 @@ final class Link {
         timer = nil
         monitor?.cancel()
         monitor = nil
-        connection?.cancel()
+        connection?.connection.cancel()
         connection = nil
+        cable?.connection.cancel()
+        cable = nil
+        onCable = false
+        door.close()
         locked { session = nil; ready = nil }
+    }
+
+    // MARK: The cable
+
+    /// The PC came in over the cable. The connection over Wi-Fi goes on until the PC has answered here, so nothing is lost.
+    private func cableArrived(_ new: NWConnection) {
+        guard timer != nil, !(onCable && Self.now() - lastReceipt < 2) else { new.cancel(); return }
+        cable?.connection.cancel()
+        let way = Way(new, cable: true)
+        cable = way
+        cableRandom = Wire.random(16)
+        nextCableHello = 0
+        way.receive({ [weak self, weak way] packet in
+            guard let self, let way, way === self.cable else { return }
+            self.take(packet, way)
+        }, ended: { [weak self, weak way] in
+            guard let self, let way, way === self.cable else { return }
+            self.cableEnded()
+        })
+        new.start(queue: queue)
+        askCable()
+    }
+
+    /// Asks the PC to start over the cable, once a second until it answers.
+    private func askCable() {
+        guard let cable, let pairing, !onCable, Self.now() >= nextCableHello else { return }
+        nextCableHello = Self.now() + 1
+        let about = report()
+        cable.send(Wire.hello(pairing, random: cableRandom, nonce: Wire.random(12), state: about.state, battery: about.battery))
+    }
+
+    /// Unplugged, or closed on the PC: back to the network at once.
+    private func cableEnded() {
+        cable?.connection.cancel()
+        cable = nil
+        guard onCable else { return }
+        state = .searching
+        search = Search()
+        look()
+        tick()
+    }
+
+    /// Keeps the door open. After iOS had stopped the app for a while, the old one may be dead without saying so.
+    private func watchDoor() {
+        let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)        // goes on while the iPhone sleeps
+        if doorSeen != 0, now - doorSeen > 5_000_000_000 { doorDoubtful = true }
+        doorSeen = now
+        if doorDoubtful, !onCable {
+            doorDoubtful = false
+            door.close()
+        }
+        door.open()
     }
 
     /// Back in the Wi-Fi, or in another one: a good moment to ask at once instead of waiting for the next turn.
@@ -121,9 +186,10 @@ final class Link {
     private func look() {
         random = Wire.random(16)
         nextHello = 0
-        connection?.cancel()
+        connection?.connection.cancel()
         connection = nil
         place = nil
+        onCable = false
         locked { session = nil; ready = nil; pcTime = 0 }
     }
 
@@ -138,22 +204,25 @@ final class Link {
             gaveUp?()
             return
         }
+        watchDoor()
+        askCable()
         if locked({ session != nil }) {
             if now - lastReceipt < 2 { return }
             state = .searching              // the PC went quiet
             search = Search()
             look()
+            askCable()
         }
         guard now >= nextHello else { return }
         let next = search.next(usual: pairing.port)
         if connection == nil || next.place != place { open(next.place, pairing) }
         nextHello = now + next.wait
         let about = report()
-        connection?.send(content: Wire.hello(pairing, random: random, nonce: Wire.random(12), state: about.state, battery: about.battery), completion: .idempotent)
+        connection?.send(Wire.hello(pairing, random: random, nonce: Wire.random(12), state: about.state, battery: about.battery))
     }
 
     private func open(_ place: Search.Place, _ pairing: Wire.Pairing) {
-        connection?.cancel()
+        connection?.connection.cancel()
         self.place = place
         func at(_ port: UInt16) -> NWEndpoint { .hostPort(host: NWEndpoint.Host(pairing.host), port: NWEndpoint.Port(rawValue: port)!) }
         let target: NWEndpoint = switch place {
@@ -162,13 +231,14 @@ final class Link {
             case .name: .service(name: Wire.name(for: pairing.key), type: Wire.service, domain: "local.", interface: nil)
         }
         let new = NWConnection(to: target, using: Self.parameters())
-        connection = new
-        new.stateUpdateHandler = { [weak self, weak new] now in
-            guard let self, let new, new === self.connection else { return }
+        let way = Way(new)
+        connection = way
+        new.stateUpdateHandler = { [weak self, weak new, weak way] now in
+            guard let self, let new, let way, way === self.connection else { return }
             switch now {
             case .ready:
                 if self.state == .notAllowed { self.state = .searching }
-                self.locked { self.ready = new }
+                self.locked { self.ready = way }
             case .waiting, .failed:
                 self.locked { self.ready = nil }
                 if new.currentPath?.unsatisfiedReason == .localNetworkDenied { self.state = .notAllowed }
@@ -177,27 +247,31 @@ final class Link {
                 self.locked { self.ready = nil }
             }
         }
-        receive(new)
+        way.receive({ [weak self, weak way] packet in
+            guard let self, let way, way === self.connection else { return }
+            self.take(packet, way)
+        }, ended: {})
         new.start(queue: queue)
     }
 
-    private func receive(_ from: NWConnection) {
-        from.receiveMessage { [weak self, weak from] packet, _, _, error in
-            guard let self, let from, from === self.connection else { return }
-            if let packet { self.take(Data(packet)) }
-            if error == nil { self.receive(from) }
-        }
-    }
-
-    private func take(_ packet: Data) {
+    private func take(_ packet: Data, _ from: Way) {
         guard var pairing else { return }
         switch Wire.kind(of: packet) {
+        case .welcome where from.cable:
+            guard !onCable, let new = Wire.session(from: packet, pairing, random: cableRandom) else { return }
+            cableRandom = Wire.random(16)       // each is good for one session only
+            lastReceipt = Self.now()
+            locked { session = new; ready = from; pcTime = 0; soundSent = 0; soundReceived = 0 }
+            connection?.connection.cancel()
+            connection = nil
+            place = nil
+            onCable = true
         case .welcome:
             guard locked({ session == nil }), let new = Wire.session(from: packet, pairing, random: random) else { return }
             lastReceipt = Self.now()
             locked { session = new; soundSent = 0; soundReceived = 0 }
             // Only the PC itself can have given this answer, so where it came from is worth remembering.
-            if case .hostPort(.ipv4(let address), let port)? = connection?.currentPath?.remoteEndpoint {
+            if case .hostPort(.ipv4(let address), let port)? = connection?.connection.currentPath?.remoteEndpoint {
                 pairing.host = address.rawValue.map { String($0) }.joined(separator: ".")
                 pairing.port = port.rawValue
             }
@@ -222,7 +296,7 @@ final class Link {
             state = now - lastSound < 1 ? .active : .connected
         case .missing:
             // Lost on the way. Sent again at once, it usually still comes in time.
-            for old in locked({ session?.missing(packet) ?? [] }) { connection?.send(content: old, completion: .idempotent) }
+            for old in locked({ session?.missing(packet) ?? [] }) { from.send(old) }
         case .refused:
             // Anyone could send this, so it is only shown. The search goes on.
             if state != .active, state != .connected, let why = Wire.Refusal(rawValue: packet.part(4, 1).first!) { state = .refused(why) }
@@ -234,13 +308,13 @@ final class Link {
 
     /// Sends sound, or with no samples only the state. While there is no connection it is dropped: late sound is no use.
     func send(position: UInt64, age: UInt32, state: UInt8, battery: UInt8, samples: UnsafeBufferPointer<Int16>) {
-        let ready: (packet: Data, way: NWConnection)? = locked {
+        let ready: (packet: Data, way: Way)? = locked {
             guard let session, let way = self.ready else { return nil }
             let since = pcTime == 0 ? 0 : UInt32(clamping: Int64((Self.now() - pcTimeAt) * 1e6))
             if !samples.isEmpty { soundSent += 1 }
             return (session.sound(position: position, age: age, pcTime: pcTime, sincePcTime: since, state: state, battery: battery, samples: samples), way)
         }
-        ready?.way.send(content: ready?.packet, completion: .idempotent)
+        if let ready { ready.way.send(ready.packet) }
     }
 
     /// Packets with sound since the start of the session, sent and arrived.

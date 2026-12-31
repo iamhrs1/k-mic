@@ -66,6 +66,7 @@ final class Model: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var microphoneState = Microphone.State.off
     @Published private(set) var linkState = Link.State.off
+    @Published private(set) var cable = false              // the sound goes over the USB cable
     @Published private(set) var pairingNow = false
     @Published private(set) var denied = false              // no access to the microphone
     @Published private(set) var settling = false            // just started, so nothing is wrong yet
@@ -128,6 +129,12 @@ final class Model: ObservableObject {
         microphone.changed = { [weak self] new in Self.onMain { [weak self] in self?.microphoneChanged(new) } }
         microphone.struggling = { [weak self] in Self.onMain { [weak self] in self?.microphoneStruggles() } }
         link.changed = { [weak self] new in Self.onMain { [weak self] in self?.linkChanged(new) } }
+        link.cableUsed = { [weak self] new in
+            Self.onMain { [weak self] in
+                Diary.note(new ? "USB cable in use" : "USB cable no longer in use")
+                self?.cable = new
+            }
+        }
         link.moved = { [weak self] new in Self.onMain { [weak self] in self?.moved(new) } }
         link.gaveUp = { [weak self] in Self.onMain { [weak self] in self?.gaveUp() } }
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -459,7 +466,7 @@ final class Model: ObservableObject {
     }
 
     /// The cable works through Personal Hotspot, which always uses these addresses.
-    var wayName: String { pairing?.host.hasPrefix("172.20.10.") == true ? "Personal Hotspot" : "Wi-Fi" }
+    var wayName: String { cable ? "USB" : pairing?.host.hasPrefix("172.20.10.") == true ? "Personal Hotspot" : "Wi-Fi" }
 
     /// Figures for the log page.
     var details: String? {

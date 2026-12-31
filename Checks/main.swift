@@ -126,5 +126,51 @@ check(PMRingRead(ring, &out, 480, &position, &newestAt) && Int(position) == next
 check(abs(PMHostSeconds(PMHostTicks(0.01)) - 0.01) < 1e-6, "time is converted correctly")
 PMRingDestroy(ring)
 
+// The way to the PC: over the network, over the cable, and changing between them
+let pc = FakePC(pairing)
+var home = pairing
+home.host = "127.0.0.1"
+home.port = pc.port
+let link = Link()
+let news = News()
+link.cableUsed = { news.add($0 ? "cable" : "network") }
+link.moved = { news.add("moved to \($0.host)") }
+link.start(home)
+var going = true
+Thread.detachNewThread {
+    let samples = [Int16](repeating: 5, count: 480)
+    var position: UInt64 = 0
+    while going {
+        samples.withUnsafeBufferPointer { link.send(position: position, age: 0, state: 0, battery: 80, samples: $0) }
+        position += 480
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+}
+check(until { pc.network > 50 }, "link: sound arrives over the network")
+pc.plug(answers: false)
+check(until { pc.asked > 0 }, "link: the PC is let in over the cable and asked to start")
+let steady = pc.network
+Thread.sleep(forTimeInterval: 1.5)
+check(pc.network - steady > 80 && pc.cable == 0 && news.all.isEmpty, "link: without an answer there the sound stays on the network")
+pc.answersCable = true
+check(until { pc.cable > 50 } && news.all == ["cable"], "link: with an answer it changes to the cable")
+let left = pc.network
+Thread.sleep(forTimeInterval: 1)
+check(pc.network == left && pc.lost == 0, "link: nothing goes over the network any more, no packet of the cable is missing (\(pc.lost))")
+check(pc.longest < 0.5, "link: no gap at the change (\(Int(pc.longest * 1000)) ms)")
+pc.unplug()
+check(until { pc.network > left + 50 } && news.all == ["cable", "network"], "link: unplugged, it goes back to the network")
+pc.plug(answers: true)
+let earlier = pc.cable
+check(until { pc.cable > earlier + 50 }, "link: plugged in again, it uses the cable again")
+pc.goodbye = false
+going = false
+link.stop { for _ in 0..<3 { link.send(position: 0, age: 0, state: Wire.stopped, battery: 80, samples: UnsafeBufferPointer(start: nil, count: 0)) } }
+check(until { pc.goodbye }, "link: Stop is told over the cable")
+Thread.sleep(forTimeInterval: 0.5)
+pc.plug(answers: true)
+Thread.sleep(forTimeInterval: 0.5)
+check(!pc.open, "link: the port for the cable is closed after Stop")
+
 print(failed == 0 ? "All checks passed." : "\(failed) checks failed.")
 exit(failed == 0 ? 0 : 1)
