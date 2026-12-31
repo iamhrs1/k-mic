@@ -67,9 +67,9 @@ for round in 0..<20 {
 check(matching && code.spent, "digits: all 20 rounds are what the PC expects, repeated answers are ignored")
 check(code.stepped(piece("steppedPackets", 20)) == .complete(value("codeSecret")), "digits: both sides have the same secret")
 
-let right = Int(example["digits"]!)!
-let elsewhere = (0..<20).filter { right ^ (1 << $0) < 1_000_000 }.allSatisfy { bit in
-    var other = exchange(String(format: "%06d", right ^ (1 << bit)))
+let shown = Int(example["digits"]!)!
+let elsewhere = (0..<20).filter { shown ^ (1 << $0) < 1_000_000 }.allSatisfy { bit in
+    var other = exchange(String(format: "%06d", shown ^ (1 << bit)))
     _ = other.opened(value("openedPacket"))
     for round in 0...20 {
         let answer = other.stepped(piece("steppedPackets", round))
